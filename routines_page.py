@@ -1,0 +1,846 @@
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
+    QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
+)
+from sqlalchemy.exc import SQLAlchemyError
+
+from batch_service import get_batches
+from department_service import get_departments
+from semester_service import get_semesters
+from routine_entry_service import WORKING_DAYS, get_routine_entries
+from routine_plan_service import get_routine_plans, update_routine_plan, delete_routine_plan
+from styles import PRIMARY_BUTTON_STYLE, TABLE_STYLE, TITLE_STYLE
+
+INFO_STYLE = "color: #94a3b8; font-size: 13px; background: transparent;"
+
+
+def semester_name(semester):
+    year = semester.year_number or (semester.number + 1) // 2
+    term = semester.semester_in_year or (semester.number - 1) % 2 + 1
+    ordinal = {1: "1st", 2: "2nd", 3: "3rd", 4: "4th"}
+    return f"{ordinal[year]} Year {ordinal[term]} Semester ({year}-{term})"
+
+
+class RoutinesPage(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.plans = {}
+        self.departments = {}
+        self.batches = {}
+        self.semesters = {}
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(30, 30, 30, 30)
+        layout.setSpacing(15)
+        title = QLabel("Saved Routines")
+        title.setStyleSheet(TITLE_STYLE)
+        layout.addWidget(title)
+        note = QLabel(
+            "Select a routine to preview, print or save a PDF. "
+            "To change its classes, open the same routine from Generate."
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet(INFO_STYLE)
+        layout.addWidget(note)
+        search_row = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search routine, department, batch or semester...")
+        self.search.textChanged.connect(self.render_list)
+        search_row.addWidget(self.search, 1)
+        refresh = QPushButton("Refresh")
+        refresh.clicked.connect(self.refresh_routines)
+        search_row.addWidget(refresh)
+        layout.addLayout(search_row)
+        self.table = QTableWidget(0, 7)
+        self.table.setHorizontalHeaderLabels([
+            "ID", "Department", "Batch", "Semester", "Routine Name", "Session", "Status",
+        ])
+        self.table.setStyleSheet(TABLE_STYLE)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self.table.itemSelectionChanged.connect(self.update_actions)
+        self.table.cellDoubleClicked.connect(lambda _r, _c: self.open_pdf("preview"))
+        layout.addWidget(self.table, 1)
+        buttons = QHBoxLayout()
+        self.preview_button = QPushButton("Preview")
+        self.preview_button.setStyleSheet(PRIMARY_BUTTON_STYLE)
+        self.print_button = QPushButton("Print")
+        self.pdf_button = QPushButton("Save PDF")
+        self.edit_button = QPushButton("Edit Routine Details")
+        self.delete_button = QPushButton("Delete Routine")
+        self.preview_button.clicked.connect(lambda: self.open_pdf("preview"))
+        self.print_button.clicked.connect(lambda: self.open_pdf("print"))
+        self.pdf_button.clicked.connect(lambda: self.open_pdf("save"))
+        self.edit_button.clicked.connect(self.edit_routine)
+        self.delete_button.clicked.connect(self.delete_routine)
+        for button in (self.preview_button, self.print_button, self.pdf_button,
+                       self.edit_button, self.delete_button):
+            buttons.addWidget(button)
+        buttons.addStretch()
+        layout.addLayout(buttons)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setStyleSheet(INFO_STYLE)
+        layout.addWidget(self.status)
+        self.refresh_routines()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh_routines()
+
+    def selected_id(self):
+        row = self.table.currentRow()
+        item = self.table.item(row, 0) if row >= 0 else None
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def refresh_routines(self):
+        try:
+            departments = {item.id: item for item in get_departments()}
+            batches = {item.id: item for item in get_batches()}
+            semesters = {item.id: item for item in get_semesters()}
+            plans = {item.id: item for item in get_routine_plans()}
+        except SQLAlchemyError as error:
+            self.plans = {}
+            self.render_list()
+            self.status.setText(f"Could not load routines: {error}")
+            return False
+        self.departments, self.batches = departments, batches
+        self.semesters, self.plans = semesters, plans
+        self.render_list()
+        return True
+
+    def row_values(self, plan):
+        department = self.departments.get(plan.department_id)
+        semester = self.semesters.get(plan.semester_id)
+        batch = self.batches.get(semester.batch_id) if semester else None
+        return [str(plan.id), department.code if department else "Unknown",
+                batch.name if batch else "Not assigned",
+                semester_name(semester) if semester else "Not assigned",
+                plan.name, plan.academic_session, plan.status]
+
+    def render_list(self):
+        selected_id = self.selected_id()
+        query = self.search.text().strip().casefold()
+        rows = [(plan, self.row_values(plan)) for plan in self.plans.values()]
+        rows = [(plan, values) for plan, values in rows if query in " ".join(values).casefold()]
+        self.table.blockSignals(True)
+        self.table.clearContents()
+        self.table.setRowCount(len(rows))
+        self.table.clearSelection()
+        self.table.setCurrentCell(-1, -1)
+        for row, (plan, values) in enumerate(rows):
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setData(Qt.ItemDataRole.UserRole, plan.id)
+                self.table.setItem(row, column, item)
+            if plan.id == selected_id:
+                self.table.selectRow(row)
+        self.table.blockSignals(False)
+        self.status.setText(f"{len(rows)} routine(s) shown. Select a row to continue.")
+        self.update_actions()
+
+    def update_actions(self):
+        plan = self.plans.get(self.selected_id())
+        can_export = plan is not None and plan.semester_id is not None
+        for button in (self.preview_button, self.print_button, self.pdf_button):
+            button.setEnabled(can_export)
+        editable = plan is not None and plan.status == "Draft"
+        self.edit_button.setEnabled(editable)
+        self.delete_button.setEnabled(editable)
+
+    def current_plan(self, draft_only=False):
+        plan_id = self.selected_id()
+        if plan_id is None:
+            QMessageBox.information(self, "Select Routine", "Select a routine first.")
+            return None
+        if not self.refresh_routines():
+            return None
+        plan = self.plans.get(plan_id)
+        if plan is None:
+            QMessageBox.warning(self, "Routine Missing", "This routine no longer exists.")
+            return None
+        if draft_only and plan.status != "Draft":
+            QMessageBox.information(self, "Final Routine", "Only Draft routines can be edited or deleted.")
+            return None
+        return plan
+
+    def open_pdf(self, action):
+        plan = self.current_plan()
+        if plan is None:
+            return
+        dialog = None
+        try:
+            snapshot = routine_pdf_snapshot(plan.id)
+            pdf_bytes = build_routine_pdf(snapshot)
+            dialog = RoutinePdfPreview(pdf_bytes, snapshot["name"], self)
+            if action == "save":
+                dialog.save_pdf()
+            elif action == "print":
+                dialog.print_pdf()
+            else:
+                dialog.exec()
+        except ImportError as error:
+            QMessageBox.warning(self, "PDF Dependency Missing",
+                "In your activated environment run:\n"
+                "python -m pip install reportlab PySide6\n\n" + str(error))
+        except Exception as error:
+            QMessageBox.warning(self, "Cannot Open PDF", str(error))
+        finally:
+            if dialog is not None:
+                dialog.document.close()
+                dialog.buffer.close()
+                dialog.deleteLater()
+
+    def edit_routine(self):
+        plan = self.current_plan(draft_only=True)
+        if plan is None:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Edit Routine Details")
+        dialog.setMinimumWidth(480)
+        layout = QVBoxLayout(dialog)
+        scope = QLabel(" | ".join(self.row_values(plan)[1:4]))
+        scope.setTextFormat(Qt.TextFormat.PlainText)
+        scope.setWordWrap(True)
+        layout.addWidget(scope)
+        form = QFormLayout()
+        name = QLineEdit(plan.name)
+        name.setMaxLength(150)
+        academic_session = QLineEdit(plan.academic_session)
+        academic_session.setMaxLength(9)
+        form.addRow("Routine Name:", name)
+        form.addRow("Academic Session:", academic_session)
+        layout.addLayout(form)
+        note = QLabel("Batch/Semester stays fixed. Edit class slots from Generate.")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        try:
+            while dialog.exec() == QDialog.DialogCode.Accepted:
+                try:
+                    update_routine_plan(plan.id, plan.department_id, name.text(),
+                                        academic_session.text(), semester_id=plan.semester_id)
+                except (ValueError, SQLAlchemyError) as error:
+                    QMessageBox.warning(self, "Cannot Edit Routine", str(error))
+                    continue
+                self.refresh_routines()
+                self.status.setText("Routine details saved. Existing classes preserved.")
+                break
+        finally:
+            dialog.deleteLater()
+
+    def delete_routine(self):
+        plan = self.current_plan(draft_only=True)
+        if plan is None:
+            return
+        try:
+            count = len(get_routine_entries(plan.id))
+        except SQLAlchemyError as error:
+            QMessageBox.warning(self, "Cannot Read Routine", str(error))
+            return
+        confirmation = QMessageBox(self)
+        confirmation.setIcon(QMessageBox.Icon.Warning)
+        confirmation.setTextFormat(Qt.TextFormat.PlainText)
+        confirmation.setWindowTitle("Delete Routine")
+        confirmation.setText(f'Delete routine "{plan.name}"?')
+        confirmation.setInformativeText(
+            f"Routine ID: {plan.id}\n" + " | ".join(self.row_values(plan)[1:4])
+            + f"\nSession: {plan.academic_session}\n\n"
+            + f"The routine and its {count} occupied slot(s) will be deleted.\n"
+            + "Other routines and academic data will remain. This cannot be undone."
+        )
+        confirmation.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+        confirmation.button(QMessageBox.StandardButton.Yes).setText("Delete Routine")
+        confirmation.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        confirmation.setEscapeButton(QMessageBox.StandardButton.Cancel)
+        if confirmation.exec() != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            delete_routine_plan(plan.id)
+        except (ValueError, SQLAlchemyError) as error:
+            QMessageBox.warning(self, "Cannot Delete Routine", str(error))
+            return
+        self.refresh_routines()
+        self.status.setText("The selected routine was deleted.")
+
+
+def create_routines_page() -> QWidget:
+    return RoutinesPage()
+
+
+def routine_pdf_snapshot(plan_id):
+    """Read a consistent snapshot without changing routine data or status."""
+    from sqlalchemy import select, text
+    from database import SessionLocal
+    from models import (
+        Batch, Course, CourseOffering, Department, Room,
+        RoutineEntry, RoutinePlan, Semester, Teacher,
+    )
+    from routine_entry_service import _timing
+
+    with SessionLocal() as session:
+        session.execute(text("BEGIN"))
+        plan = session.get(RoutinePlan, plan_id)
+        if plan is None:
+            raise ValueError("This routine no longer exists.")
+        semester = session.get(Semester, plan.semester_id) if plan.semester_id else None
+        batch = session.get(Batch, semester.batch_id) if semester else None
+        department = session.get(Department, plan.department_id)
+        if batch is None or department is None or batch.department_id != department.id:
+            raise ValueError("Assign this routine to a valid Batch/Semester before exporting.")
+        slots, short_break, lunch_start, lunch_end = _timing(session)
+        slot_map = {slot.number: slot for slot in slots}
+        entries = session.scalars(select(RoutineEntry).where(
+            RoutineEntry.routine_plan_id == plan.id
+        )).all()
+        cells = {}
+        legend = {}
+        unassigned = 0
+        for entry in entries:
+            slot = slot_map.get(entry.slot_number)
+            if entry.semester_id != plan.semester_id:
+                raise ValueError("The routine contains a different Semester. Complete the migration first.")
+            if (slot is None or slot.start_time != entry.start_time
+                    or slot.end_time != entry.end_time or entry.day_of_week not in WORKING_DAYS):
+                raise ValueError(
+                    "Saved class times differ from Schedule Settings. Restore the original "
+                    "settings before previewing or exporting this routine."
+                )
+            offering = session.get(CourseOffering, entry.course_offering_id)
+            course = session.get(Course, offering.course_id) if offering else None
+            teacher = session.get(Teacher, entry.teacher_id)
+            room = session.get(Room, entry.room_id) if entry.room_id else None
+            if course is None or teacher is None or offering.semester_id != plan.semester_id:
+                raise ValueError("A saved class has missing or inconsistent Course/Teacher data.")
+            if entry.room_id is not None and room is None:
+                raise ValueError("A saved class refers to a missing Room.")
+            code = course.full_code or course.display_code
+            from course_service import get_course_short_name
+            short_name = get_course_short_name(course, course.title)
+            room_text = f"{room.building_name} / {room.room_name}" if room else "Room not assigned"
+            unassigned += room is None
+            key = (entry.day_of_week, entry.slot_number)
+            if key in cells:
+                raise ValueError("More than one class occupies the same slot in this routine.")
+            cells[key] = {
+                "code": code,
+                "short_name": short_name,
+                "teacher": teacher.code,
+                "room": room_text,
+            }
+            legend[(course.id, teacher.id)] = (
+                course.full_code, course.display_code, course.title,
+                teacher.code, teacher.name, short_name,
+            )
+        return {
+            "name": plan.name,
+            "department": f"{department.code} - {department.name}",
+            "batch": batch.name,
+            "semester": semester_name(semester),
+            "academic_session": plan.academic_session,
+            "status": plan.status,
+            "slots": list(slots),
+            "short_break": short_break,
+            "lunch_start": lunch_start,
+            "lunch_end": lunch_end,
+            "cells": cells,
+            "legend": sorted(legend.values(), key=lambda row: (row[0], row[3])),
+            "unassigned": unassigned,
+        }
+
+
+def build_routine_pdf(snapshot):
+    """Return an A4 landscape PDF formatted to fit strictly on 1 page."""
+    from io import BytesIO
+    from pathlib import Path
+    from xml.sax.saxutils import escape
+    import reportlab
+    from reportlab.lib import colors
+    from reportlab.lib.enums import TA_CENTER, TA_LEFT
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+    from reportlab.platypus import (
+        SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle,
+    )
+    from config import APP_NAME
+
+    font_dir = Path(reportlab.__file__).parent / "fonts"
+    if "RoutineVera" not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(TTFont("RoutineVera", str(font_dir / "Vera.ttf")))
+        pdfmetrics.registerFont(TTFont("RoutineVeraBold", str(font_dir / "VeraBd.ttf")))
+        pdfmetrics.registerFontFamily(
+            "RoutineVera", normal="RoutineVera", bold="RoutineVeraBold",
+            italic="RoutineVera", boldItalic="RoutineVeraBold",
+        )
+    # Do not silently print missing-glyph squares in names or course titles.
+    text_values = [APP_NAME] + [snapshot[key] for key in (
+        "name", "department", "batch", "semester", "academic_session", "status"
+    )]
+    text_values += [value for cell in snapshot["cells"].values() for value in cell.values()]
+    text_values += [value for row in snapshot["legend"] for value in row]
+    supported = pdfmetrics.getFont("RoutineVera").face.charToGlyph
+    unsupported = sorted({char for value in text_values for char in str(value)
+                          if not char.isspace() and ord(char) not in supported})
+    if unsupported:
+        raise ValueError(
+            "The PDF font cannot display these characters: " + " ".join(unsupported[:12])
+            + ". Use English text for this version of PDF export."
+        )
+
+    output = BytesIO()
+    width, height = landscape(A4)
+    # topMargin extended to 46 to accommodate the canvas-drawn header panel.
+    document = SimpleDocTemplate(
+        output, pagesize=(width, height),
+        leftMargin=25, rightMargin=25, topMargin=46, bottomMargin=22,
+        title=snapshot["name"], author=APP_NAME,
+    )
+    navy        = colors.HexColor("#12263d")
+    accent      = colors.HexColor("#2563eb")   # vivid blue for accent stripe & underlines
+    muted       = colors.HexColor("#52677b")
+    light_muted = colors.HexColor("#8a99a8")
+    border      = colors.HexColor("#ccd5df")
+    border_dark = colors.HexColor("#aab8c8")   # slightly darker for day-col dividers
+    day_bg      = colors.HexColor("#e9eff5")
+    lunch_bg    = colors.HexColor("#dde7ef")
+    row_alt     = colors.HexColor("#f4f7fa")
+
+    styles = {
+        "title": ParagraphStyle(
+            "title", fontName="RoutineVeraBold", fontSize=14,
+            leading=17, alignment=TA_CENTER, textColor=navy, spaceAfter=1,
+        ),
+        "subtitle": ParagraphStyle(
+            "subtitle", fontName="RoutineVera", fontSize=8,
+            leading=11, alignment=TA_CENTER, textColor=muted, spaceAfter=0,
+        ),
+        "head": ParagraphStyle(
+            "head", fontName="RoutineVeraBold", fontSize=7.5,
+            leading=10, alignment=TA_CENTER, textColor=colors.white,
+        ),
+        "day": ParagraphStyle(
+            "day", fontName="RoutineVeraBold", fontSize=8.5,
+            leading=11, alignment=TA_CENTER, textColor=navy,
+        ),
+        "cell": ParagraphStyle(
+            "cell", fontName="RoutineVeraBold", fontSize=8,
+            leading=10, alignment=TA_CENTER, textColor=navy,
+        ),
+        "empty": ParagraphStyle(
+            "empty", fontName="RoutineVera", fontSize=9,
+            leading=11, alignment=TA_CENTER, textColor=light_muted,
+        ),
+        "lunch": ParagraphStyle(
+            "lunch", fontName="RoutineVeraBold", fontSize=7,
+            leading=9, alignment=TA_CENTER, textColor=muted,
+        ),
+        "legend_head": ParagraphStyle(
+            "legend_head", fontName="RoutineVeraBold", fontSize=7.8,
+            leading=10, alignment=TA_CENTER, textColor=colors.white,
+        ),
+        "legend_code": ParagraphStyle(
+            "legend_code", fontName="RoutineVeraBold", fontSize=7.8,
+            leading=10, alignment=TA_LEFT, textColor=navy,
+        ),
+        "legend_text": ParagraphStyle(
+            "legend_text", fontName="RoutineVera", fontSize=7.5,
+            leading=10, alignment=TA_LEFT, textColor=navy,
+        ),
+        "legend_teacher": ParagraphStyle(
+            "legend_teacher", fontName="RoutineVera", fontSize=7.5,
+            leading=10, alignment=TA_LEFT, textColor=muted,
+        ),
+    }
+
+    def paragraph(value, style="cell"):
+        return Paragraph(escape(str(value)).replace("\n", "<br/>"), styles[style])
+
+    def clock(value):
+        return value.strftime("%I:%M %p").lstrip("0")
+
+    def interval(start, end):
+        # Bold start time for better scanability
+        return f"<b>{clock(start)}</b><br/>{clock(end)}"
+
+    story = []
+
+    # 1. Title + metadata (displayed inside a canvas-painted header panel)
+    story.append(paragraph(snapshot["name"], "title"))
+    meta_line = (
+        f"<b>Dept:</b> {escape(snapshot['department'])}"
+        f"  &nbsp;|&nbsp;  <b>Batch:</b> {escape(snapshot['batch'])}"
+        f"  &nbsp;|&nbsp;  <b>Semester:</b> {escape(snapshot['semester'])}"
+        f"  &nbsp;|&nbsp;  <b>Session:</b> {escape(snapshot['academic_session'])}"
+    )
+    story.append(Paragraph(meta_line, styles["subtitle"]))
+    story.append(Spacer(1, 6))
+
+    # 2. Main Routine Timetable (Single Table, Large and Prominent)
+    columns = [(slot.start_time, "class", slot) for slot in snapshot["slots"]]
+    columns.append((snapshot["lunch_start"], "lunch", None))
+    columns.sort(key=lambda item: item[0])
+
+    header = [paragraph("DAY / TIME", "head")]
+    for _, kind, slot in columns:
+        label = (
+            interval(snapshot["lunch_start"], snapshot["lunch_end"])
+            if kind == "lunch" else interval(slot.start_time, slot.end_time)
+        )
+        header.append(Paragraph(label, styles["head"]))
+    rows = [header]
+
+    for day in WORKING_DAYS:
+        row = [paragraph(day[:3].upper(), "day")]
+        for _, kind, slot in columns:
+            if kind == "lunch":
+                row.append(Paragraph("LUNCH<br/>BREAK", styles["lunch"]))
+                continue
+            cell = snapshot["cells"].get((day, slot.number))
+            if cell:
+                short = cell.get("short_name", "")
+                if short:
+                    code_part = f"<b>{escape(cell['code'])}</b> &nbsp;<font color='#2563eb' size='7'><b>({escape(short)})</b></font>"
+                else:
+                    code_part = f"<b>{escape(cell['code'])}</b>"
+                parts = [code_part]
+                if cell.get("teacher"):
+                    parts.append(f'<font color="#52677b">{escape(cell["teacher"])}</font>')
+                room = cell.get("room", "")
+                if room and room != "Room not assigned":
+                    parts.append(f'<font size="7" color="#6b7f93"><i>{escape(room)}</i></font>')
+                row.append(Paragraph("<br/>".join(parts), styles["cell"]))
+            else:
+                row.append(paragraph("\u2014", "empty"))
+        rows.append(row)
+
+    day_col_width = 46
+    lunch_columns = [i + 1 for i, (_, kind, _) in enumerate(columns) if kind == "lunch"]
+    lunch_width = 50
+    class_count = len(columns) - len(lunch_columns)
+    available = width - 50
+    class_width = (available - day_col_width - lunch_width * len(lunch_columns)) / max(class_count, 1)
+    col_widths = [day_col_width] + [lunch_width if kind == "lunch" else class_width for _, kind, _ in columns]
+
+    routine_table = Table(
+        rows,
+        colWidths=col_widths,
+        repeatRows=1,
+        hAlign="CENTER",
+        minRowHeights=[28] + [50] * len(WORKING_DAYS),
+    )
+    table_commands = [
+        # Header
+        ("BACKGROUND",    (0, 0), (-1, 0), navy),
+        ("LINEBELOW",     (0, 0), (-1, 0), 2.0, accent),        # vivid accent underline
+        # Grid
+        ("GRID",          (0, 0), (-1, -1), 0.4, border),
+        # Day column: coloured background + thicker right border
+        ("BACKGROUND",    (0, 1), (0, -1), day_bg),
+        ("LINEAFTER",     (0, 0), (0, -1), 1.0, border_dark),
+        # Alignment & padding
+        ("VALIGN",        (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING",   (0, 0), (-1, -1), 5),
+        ("RIGHTPADDING",  (0, 0), (-1, -1), 5),
+        ("TOPPADDING",    (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        # Alternating row colours
+        ("ROWBACKGROUNDS",(0, 1), (-1, -1), [colors.white, row_alt]),
+    ]
+    for column in lunch_columns:
+        table_commands += [
+            ("BACKGROUND", (column, 1), (column, -1), lunch_bg),
+            ("LINEBEFORE", (column, 0), (column, -1), 0.8, border_dark),
+            ("LINEAFTER",  (column, 0), (column, -1), 0.8, border_dark),
+        ]
+    routine_table.setStyle(TableStyle(table_commands))
+    story.append(routine_table)
+
+    # 3. Course–Teacher Legend (2 columns, compact)
+    legend_entries = snapshot.get("legend", [])
+    if legend_entries:
+        story.append(Spacer(1, 8))
+        half = (len(legend_entries) + 1) // 2
+        legend_header = [
+            paragraph("COURSE CODE", "legend_head"),
+            paragraph("COURSE TITLE", "legend_head"),
+            paragraph("TEACHER", "legend_head"),
+            "",
+            paragraph("COURSE CODE", "legend_head"),
+            paragraph("COURSE TITLE", "legend_head"),
+            paragraph("TEACHER", "legend_head"),
+        ]
+        legend_rows = [legend_header]
+        for i in range(half):
+            left = legend_entries[i]
+            # left[0] is full_code, left[1] is display_code
+            left_code    = left[0] or left[1]
+            left_title   = left[2]
+            left_teacher = f"{left[3]} \u2014 {left[4]}" if left[3] and left[4] else (left[3] or left[4] or "")
+            left_short   = left[5] if len(left) > 5 else ""
+            left_title_esc = escape(str(left_title))
+            if left_short and f"({left_short})" not in left_title_esc:
+                left_title_html = f"{left_title_esc} <b><font color='#2563eb'>({escape(left_short)})</font></b>"
+            else:
+                left_title_html = left_title_esc
+
+            if i + half < len(legend_entries):
+                right = legend_entries[i + half]
+                right_code    = right[0] or right[1]
+                right_title   = right[2]
+                right_teacher = f"{right[3]} \u2014 {right[4]}" if right[3] and right[4] else (right[3] or right[4] or "")
+                right_short   = right[5] if len(right) > 5 else ""
+                right_title_esc = escape(str(right_title))
+                if right_short and f"({right_short})" not in right_title_esc:
+                    right_title_html = f"{right_title_esc} <b><font color='#2563eb'>({escape(right_short)})</font></b>"
+                else:
+                    right_title_html = right_title_esc
+            else:
+                right_code, right_title_html, right_teacher = "", "", ""
+
+            legend_rows.append([
+                Paragraph(escape(str(left_code)),    styles["legend_code"]),
+                Paragraph(left_title_html,            styles["legend_text"]),
+                Paragraph(escape(str(left_teacher)), styles["legend_teacher"]),
+                "",
+                Paragraph(escape(str(right_code)),    styles["legend_code"])    if right_code    else "",
+                Paragraph(right_title_html,           styles["legend_text"])   if right_code    else "",
+                Paragraph(escape(str(right_teacher)), styles["legend_teacher"]) if right_teacher else "",
+            ])
+
+        legend_col_widths = [82, 196, 116, 10, 82, 196, 110]
+        legend_table = Table(
+            legend_rows,
+            colWidths=legend_col_widths,
+            repeatRows=1,
+            hAlign="CENTER",
+            minRowHeights=[20] + [22] * half,
+        )
+        legend_commands = [
+            ("BACKGROUND",    (0, 0), (2, 0), navy),
+            ("BACKGROUND",    (4, 0), (6, 0), navy),
+            ("LINEBELOW",     (0, 0), (2, 0), 1.5, accent),
+            ("LINEBELOW",     (4, 0), (6, 0), 1.5, accent),
+            ("GRID",          (0, 0), (2, -1), 0.4, border),
+            ("GRID",          (4, 0), (6, -1), 0.4, border),
+            ("LINEAFTER",     (0, 0), (0, -1), 0.7, border_dark),
+            ("LINEAFTER",     (4, 0), (4, -1), 0.7, border_dark),
+            ("VALIGN",        (0, 0), (-1, -1), "MIDDLE"),
+            ("LEFTPADDING",   (0, 0), (-1, -1), 6),
+            ("RIGHTPADDING",  (0, 0), (-1, -1), 6),
+            ("TOPPADDING",    (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("ROWBACKGROUNDS",(0, 1), (2, -1), [colors.white, row_alt]),
+            ("ROWBACKGROUNDS",(4, 1), (6, -1), [colors.white, row_alt]),
+        ]
+        legend_table.setStyle(TableStyle(legend_commands))
+        story.append(legend_table)
+
+    def on_page(canvas, doc):
+        canvas.saveState()
+
+        # Dual-tone accent stripe at the very top of the page
+        canvas.setFillColor(navy)
+        canvas.rect(0, height - 6, width, 6, stroke=0, fill=1)
+        canvas.setFillColor(accent)
+        canvas.rect(0, height - 10, width, 4, stroke=0, fill=1)
+
+        # Light header panel behind title + subtitle
+        canvas.setFillColor(colors.HexColor("#f0f4f8"))
+        canvas.rect(0, height - 46, width, 36, stroke=0, fill=1)
+        canvas.setStrokeColor(border)
+        canvas.setLineWidth(0.6)
+        canvas.line(0, height - 46, width, height - 46)
+
+        # Footer rule + text
+        canvas.setStrokeColor(border)
+        canvas.setLineWidth(0.5)
+        canvas.line(25, 18, width - 25, 18)
+        canvas.setFont("RoutineVera", 7)
+        canvas.setFillColor(muted)
+        canvas.drawString(25, 9, f"{APP_NAME} | {snapshot['name']}")
+        canvas.drawRightString(width - 25, 9, f"Page {doc.page}")
+
+        canvas.restoreState()
+
+    document.build(story, onFirstPage=on_page, onLaterPages=on_page)
+    return output.getvalue()
+
+
+class RoutinePdfPreview(QDialog):
+    def __init__(self, pdf_bytes, routine_name, parent=None):
+        super().__init__(parent)
+        from PySide6.QtCore import QBuffer, QIODevice
+        from PySide6.QtPdf import QPdfDocument
+        from PySide6.QtPdfWidgets import QPdfView
+
+        self.pdf_bytes = pdf_bytes
+        self.routine_name = routine_name
+        self.setWindowTitle("Routine Preview & PDF Export")
+        self.resize(1150, 780)
+        layout = QVBoxLayout(self)
+        toolbar = QHBoxLayout()
+        label = QLabel("A4 landscape | Save PDF exports exactly this preview.")
+        label.setWordWrap(True)
+        toolbar.addWidget(label, 1)
+        zoom = QComboBox()
+        zoom.addItems(["Fit page", "Fit width", "100%", "125%", "150%"])
+        toolbar.addWidget(zoom)
+        save_button = QPushButton("Save PDF")
+        save_button.setStyleSheet(PRIMARY_BUTTON_STYLE)
+        save_button.clicked.connect(self.save_pdf)
+        toolbar.addWidget(save_button)
+        print_button = QPushButton("Print")
+        print_button.clicked.connect(self.print_pdf)
+        toolbar.addWidget(print_button)
+        close_button = QPushButton("Close")
+        close_button.clicked.connect(self.reject)
+        toolbar.addWidget(close_button)
+        layout.addLayout(toolbar)
+
+        self.buffer = QBuffer(self)
+        self.buffer.setData(pdf_bytes)
+        self.buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+        self.document = QPdfDocument(self)
+        self.document.load(self.buffer)
+        if self.document.status() != QPdfDocument.Status.Ready:
+            raise ValueError("The PDF preview could not be loaded.")
+        self.view = QPdfView(self)
+        self.view.setDocument(self.document)
+        self.view.setPageMode(QPdfView.PageMode.MultiPage)
+        self.view.setZoomMode(QPdfView.ZoomMode.FitInView)
+        layout.addWidget(self.view, 1)
+        self.message = QLabel(f"{self.document.pageCount()} page(s) | Scroll to view all pages.")
+        self.message.setWordWrap(True)
+        self.message.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.message)
+
+        def change_zoom(index):
+            if index < 2:
+                mode = QPdfView.ZoomMode.FitInView if index == 0 else QPdfView.ZoomMode.FitToWidth
+                self.view.setZoomMode(mode)
+            else:
+                self.view.setZoomMode(QPdfView.ZoomMode.Custom)
+                self.view.setZoomFactor([1.0, 1.25, 1.5][index - 2])
+        zoom.currentIndexChanged.connect(change_zoom)
+
+    def save_pdf(self):
+        import re
+        from pathlib import Path
+        from PySide6.QtCore import QIODevice, QSaveFile
+        from PySide6.QtWidgets import QFileDialog
+
+        filename = re.sub(r'[^\w .-]', '_', self.routine_name).strip(' .')[:100] or "routine"
+        picker = QFileDialog(self, "Save Routine PDF")
+        picker.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        picker.setFileMode(QFileDialog.FileMode.AnyFile)
+        picker.setNameFilter("PDF files (*.pdf)")
+        picker.setDefaultSuffix("pdf")
+        picker.selectFile(str(Path.home() / f"{filename}.pdf"))
+        if picker.exec() != QDialog.DialogCode.Accepted:
+            return
+        path = Path(picker.selectedFiles()[0])
+        if path.suffix.lower() != ".pdf":
+            path = Path(str(path) + ".pdf")
+            if path.exists():
+                answer = QMessageBox.question(
+                    self, "Replace PDF", f"Replace the existing file?\n{path}",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel,
+                )
+                if answer != QMessageBox.StandardButton.Yes:
+                    return
+        target = QSaveFile(str(path))
+        if not target.open(QIODevice.OpenModeFlag.WriteOnly):
+            QMessageBox.warning(self, "Cannot Save PDF", target.errorString())
+            return
+        if target.write(self.pdf_bytes) != len(self.pdf_bytes):
+            error = target.errorString()
+            target.cancelWriting()
+            QMessageBox.warning(self, "Cannot Save PDF", error)
+            return
+        if not target.commit():
+            QMessageBox.warning(self, "Cannot Save PDF", target.errorString())
+            return
+        self.message.setText(f"PDF saved: {path}")
+        QMessageBox.information(self, "PDF Saved", f"Routine PDF saved successfully.\n{path}")
+
+    def print_pdf(self):
+        from PySide6.QtGui import QPageLayout, QPageSize
+        from PySide6.QtPrintSupport import QPrinter, QPrintDialog, QAbstractPrintDialog
+
+        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        printer.setResolution(300)
+        printer.setDocName(self.routine_name)
+        printer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+        printer.setPageOrientation(QPageLayout.Orientation.Landscape)
+        printer.setColorMode(QPrinter.ColorMode.Color)
+        dialog = QPrintDialog(printer, self)
+        dialog.setWindowTitle("Print Routine")
+        dialog.setMinMax(1, self.document.pageCount())
+        dialog.setFromTo(1, self.document.pageCount())
+        dialog.setOption(QAbstractPrintDialog.PrintDialogOption.PrintPageRange, True)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            paint_pdf_to_printer(self.document, printer)
+        except Exception as error:
+            QMessageBox.warning(self, "Cannot Print Routine", str(error))
+            return
+        self.message.setText("Routine sent to the selected printer.")
+
+
+def paint_pdf_to_printer(document, printer):
+    """Print selected PDF pages at 300 DPI, preserving page proportions."""
+    from PySide6.QtCore import QSize, QRectF
+    from PySide6.QtGui import QPainter
+    from PySide6.QtPrintSupport import QPrinter
+
+    count = document.pageCount()
+    if not count:
+        raise ValueError("The PDF contains no pages.")
+    if printer.printRange() == QPrinter.PrintRange.PageRange:
+        first = max(1, printer.fromPage())
+        last = min(count, printer.toPage() or count)
+    else:
+        first, last = 1, count
+    pages = list(range(first - 1, last))
+    if not pages:
+        raise ValueError("Choose a valid page range.")
+    if printer.pageOrder() == QPrinter.PageOrder.LastPageFirst:
+        pages.reverse()
+    copies = 1 if printer.supportsMultipleCopies() else max(1, printer.copyCount())
+    if copies > 1:
+        pages = pages * copies if printer.collateCopies() else [page for page in pages for _ in range(copies)]
+    painter = QPainter()
+    if not painter.begin(printer):
+        raise RuntimeError("The selected printer could not start the print job.")
+    try:
+        for index, page in enumerate(pages):
+            if index and not printer.newPage():
+                raise RuntimeError("The printer could not create the next page.")
+            viewport = painter.viewport()
+            page_size = document.pagePointSize(page)
+            scale = min(viewport.width() / page_size.width(), viewport.height() / page_size.height())
+            pixel_width = max(1, round(page_size.width() * scale))
+            pixel_height = max(1, round(page_size.height() * scale))
+            image = document.render(page, QSize(pixel_width, pixel_height))
+            if image.isNull():
+                raise RuntimeError(f"PDF page {page + 1} could not be rendered.")
+            rect = QRectF((viewport.width() - pixel_width) / 2,
+                          (viewport.height() - pixel_height) / 2, pixel_width, pixel_height)
+            painter.fillRect(rect, Qt.GlobalColor.white)
+            painter.drawImage(rect, image)
+    finally:
+        painter.end()
+    if printer.printerState() in (QPrinter.PrinterState.Error, QPrinter.PrinterState.Aborted):
+        raise RuntimeError("The printer reported an error or the job was cancelled.")

@@ -1,0 +1,248 @@
+from dataclasses import dataclass
+from datetime import time
+
+from database import SessionLocal
+from models import ScheduleSettings
+
+
+DEFAULT_DAY_START = time(9, 0)
+DEFAULT_DAY_END = time(17, 0)
+DEFAULT_CLASS_DURATION = 50
+DEFAULT_SHORT_BREAK = 10
+DEFAULT_LUNCH_START = time(13, 0)
+DEFAULT_LUNCH_END = time(13, 30)
+
+
+@dataclass(frozen=True)
+class GeneratedSlot:
+    number: int
+    start_time: time
+    end_time: time
+    label: str
+
+
+def time_to_minutes(value: time) -> int:
+    """Convert a time value into minutes after midnight."""
+
+    return (value.hour * 60) + value.minute
+
+
+def minutes_to_time(total_minutes: int) -> time:
+    """Convert minutes after midnight into a time value."""
+
+    hours = total_minutes // 60
+    minutes = total_minutes % 60
+
+    return time(
+        hour=hours,
+        minute=minutes,
+    )
+
+
+def format_time(value: time) -> str:
+    """Format time as a user-friendly 12-hour value."""
+
+    return value.strftime("%I:%M %p").lstrip("0")
+
+
+def validate_schedule_settings(
+    day_start: time,
+    day_end: time,
+    class_duration_minutes: int,
+    short_break_minutes: int,
+    lunch_start: time,
+    lunch_end: time,
+) -> None:
+    """Validate schedule timing rules."""
+
+    start_minutes = time_to_minutes(day_start)
+    end_minutes = time_to_minutes(day_end)
+    lunch_start_minutes = time_to_minutes(
+        lunch_start
+    )
+    lunch_end_minutes = time_to_minutes(
+        lunch_end
+    )
+
+    if start_minutes >= end_minutes:
+        raise ValueError(
+            "Day end must be later than day start."
+        )
+
+    if class_duration_minutes < 10:
+        raise ValueError(
+            "Class duration must be at least 10 minutes."
+        )
+
+    if class_duration_minutes > 240:
+        raise ValueError(
+            "Class duration cannot exceed 240 minutes."
+        )
+
+    if short_break_minutes < 0:
+        raise ValueError(
+            "Short break cannot be negative."
+        )
+
+    if short_break_minutes > 120:
+        raise ValueError(
+            "Short break cannot exceed 120 minutes."
+        )
+
+    if not (
+        start_minutes
+        < lunch_start_minutes
+        < lunch_end_minutes
+        < end_minutes
+    ):
+        raise ValueError(
+            "Lunch break must be inside the class day "
+            "and its end must be later than its start."
+        )
+
+
+def generate_slots(
+    day_start: time,
+    day_end: time,
+    class_duration_minutes: int,
+    short_break_minutes: int,
+    lunch_start: time,
+    lunch_end: time,
+) -> list[GeneratedSlot]:
+    """Generate valid class slots around the lunch break."""
+
+    validate_schedule_settings(
+        day_start,
+        day_end,
+        class_duration_minutes,
+        short_break_minutes,
+        lunch_start,
+        lunch_end,
+    )
+
+    generated_slots = []
+
+    segments = [
+        (
+            time_to_minutes(day_start),
+            time_to_minutes(lunch_start),
+        ),
+        (
+            time_to_minutes(lunch_end),
+            time_to_minutes(day_end),
+        ),
+    ]
+
+    slot_number = 1
+
+    for segment_start, segment_end in segments:
+        current_start = segment_start
+
+        while (
+            current_start + class_duration_minutes
+            <= segment_end
+        ):
+            current_end = (
+                current_start
+                + class_duration_minutes
+            )
+
+            start_time = minutes_to_time(
+                current_start
+            )
+            end_time = minutes_to_time(
+                current_end
+            )
+
+            generated_slots.append(
+                GeneratedSlot(
+                    number=slot_number,
+                    start_time=start_time,
+                    end_time=end_time,
+                    label=(
+                        f"{format_time(start_time)}"
+                        f"–{format_time(end_time)}"
+                    ),
+                )
+            )
+
+            slot_number += 1
+            current_start = (
+                current_end
+                + short_break_minutes
+            )
+
+    if not generated_slots:
+        raise ValueError(
+            "These settings do not produce any class slots."
+        )
+
+    return generated_slots
+
+
+def get_schedule_settings() -> ScheduleSettings | None:
+    """Return the saved global schedule settings."""
+
+    with SessionLocal() as session:
+        return session.get(
+            ScheduleSettings,
+            1,
+        )
+
+
+def save_schedule_settings(
+    day_start: time,
+    day_end: time,
+    class_duration_minutes: int,
+    short_break_minutes: int,
+    lunch_start: time,
+    lunch_end: time,
+) -> int:
+    """Validate and save the global schedule settings."""
+
+    generate_slots(
+        day_start,
+        day_end,
+        class_duration_minutes,
+        short_break_minutes,
+        lunch_start,
+        lunch_end,
+    )
+
+    with SessionLocal() as session:
+        settings = session.get(
+            ScheduleSettings,
+            1,
+        )
+
+        if settings is None:
+            settings = ScheduleSettings(
+                id=1,
+                day_start=day_start,
+                day_end=day_end,
+                class_duration_minutes=(
+                    class_duration_minutes
+                ),
+                short_break_minutes=(
+                    short_break_minutes
+                ),
+                lunch_start=lunch_start,
+                lunch_end=lunch_end,
+            )
+            session.add(settings)
+
+        else:
+            settings.day_start = day_start
+            settings.day_end = day_end
+            settings.class_duration_minutes = (
+                class_duration_minutes
+            )
+            settings.short_break_minutes = (
+                short_break_minutes
+            )
+            settings.lunch_start = lunch_start
+            settings.lunch_end = lunch_end
+
+        session.commit()
+
+        return settings.id

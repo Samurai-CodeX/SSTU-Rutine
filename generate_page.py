@@ -1,0 +1,1389 @@
+import json
+from datetime import date
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QFont
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFrame,
+    QHBoxLayout,
+    QFormLayout,
+    QGroupBox,
+    QHeaderView,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QSplitter,
+    QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+from sqlalchemy.exc import SQLAlchemyError
+
+from auto_schedule_service import auto_schedule_routine_plan
+from batch_service import get_batches
+from course_offering_service import get_course_offerings
+from course_service import get_courses, get_course_short_name
+from department_service import get_departments
+from room_service import get_rooms
+from semester_service import get_semesters
+from teacher_service import get_teachers
+
+from routine_plan_service import (
+    bind_routine_plan,
+    create_routine_plan,
+    get_routine_plans,
+    update_routine_plan,
+    delete_routine_plan,
+)
+from routine_entry_service import (
+    WORKING_DAYS,
+    get_routine_entries,
+    get_semester_offering_stats,
+    move_routine_session,
+    place_course_offering,
+    replace_routine_entry,
+    swap_routine_sessions,
+    unschedule_slot_session,
+)
+from routine_cell_dialog import RoutineCellDialog
+from routine_grid import RoutineGrid
+from routines_page import (
+    RoutinePdfPreview,
+    build_routine_pdf,
+    routine_pdf_snapshot,
+)
+
+from styles import (
+    CARD_STYLE,
+    DANGER_BUTTON_STYLE,
+    PRIMARY_BUTTON_STYLE,
+    TABLE_STYLE,
+    TITLE_STYLE,
+)
+
+INFO_STYLE = "color: #94a3b8; font-size: 13px; background: transparent;"
+
+
+def semester_name(semester):
+    year = semester.year_number or (semester.number + 1) // 2
+    term = semester.semester_in_year or (semester.number - 1) % 2 + 1
+    ordinal = {1: "1st", 2: "2nd", 3: "3rd", 4: "4th"}
+    return f"{ordinal[year]} Year {ordinal[term]} Semester ({year}-{term})"
+
+
+class DraggableOfferingCard(QFrame):
+    def __init__(self, offering_data, parent=None):
+        super().__init__(parent)
+        self.offering_data = offering_data
+        self.drag_start_pos = None
+
+        self.setObjectName("offeringCard")
+        is_lab = offering_data["course_category"] == "Lab"
+        is_done = offering_data["remaining_sessions"] == 0
+
+        border_color = (
+            "#10b981" if is_done else ("#06b6d4" if is_lab else "#6366f1")
+        )
+        bg_color = (
+            "#064e3b" if is_done else ("#082f49" if is_lab else "#1e1b4b")
+        )
+
+        self.setStyleSheet(f"""
+            QFrame#offeringCard {{
+                background-color: {bg_color};
+                border: 1px solid {border_color};
+                border-radius: 8px;
+                padding: 8px;
+            }}
+            QFrame#offeringCard:hover {{
+                border-width: 2px;
+            }}
+        """)
+        self.setCursor(
+            Qt.CursorShape.PointingHandCursor
+            if not is_done
+            else Qt.CursorShape.ArrowCursor
+        )
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 6, 8, 6)
+        layout.setSpacing(4)
+
+        top_row = QHBoxLayout()
+        short = offering_data.get("short_name", "")
+        code_text = (
+            f"{offering_data['course_code']} ({short})"
+            if short
+            else offering_data["course_code"]
+        )
+        code_lbl = QLabel(code_text)
+        code_lbl.setStyleSheet(
+            "font-weight: bold; font-size: 12px; color: #f8fafc;"
+        )
+        top_row.addWidget(code_lbl)
+
+        cat_badge = QLabel(offering_data["course_category"])
+        cat_badge.setStyleSheet(f"""
+            background-color: {"#0891b2" if is_lab else "#4f46e5"};
+            color: #ffffff;
+            font-size: 10px;
+            font-weight: bold;
+            padding: 2px 6px;
+            border-radius: 4px;
+        """)
+        top_row.addWidget(cat_badge)
+        top_row.addStretch()
+        layout.addLayout(top_row)
+
+        title_lbl = QLabel(offering_data["course_title"])
+        title_lbl.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        title_lbl.setWordWrap(True)
+        layout.addWidget(title_lbl)
+
+        t_lbl = QLabel(
+            f"👤 {offering_data['teacher_code']} — {offering_data['teacher_name']}"
+        )
+        t_lbl.setStyleSheet("color: #cbd5e1; font-size: 11px;")
+        layout.addWidget(t_lbl)
+
+        bottom_row = QHBoxLayout()
+        consec_str = (
+            f"({offering_data['consecutive_slots']} slots)"
+            if offering_data["consecutive_slots"] > 1
+            else ""
+        )
+        if is_done:
+            status_lbl = QLabel(
+                f"✔ All {offering_data['weekly_sessions']} Placed"
+            )
+            status_lbl.setStyleSheet(
+                "color: #34d399; font-weight: bold; font-size: 11px;"
+            )
+        else:
+            status_lbl = QLabel(
+                f"⏳ {offering_data['scheduled_sessions']}/{offering_data['weekly_sessions']} placed {consec_str}"
+            )
+            status_lbl.setStyleSheet(
+                "color: #fbbf24; font-weight: bold; font-size: 11px;"
+            )
+        bottom_row.addWidget(status_lbl)
+        bottom_row.addStretch()
+
+        if not is_done:
+            drag_hint = QLabel("✋ Drag to slot")
+            drag_hint.setStyleSheet(
+                "color: #93c5fd; font-size: 10px; font-style: italic;"
+            )
+            bottom_row.addWidget(drag_hint)
+
+        layout.addLayout(bottom_row)
+
+    def mousePressEvent(self, event):
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and self.offering_data["remaining_sessions"] > 0
+        ):
+            self.drag_start_pos = event.position().toPoint()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if (
+            not (event.buttons() & Qt.MouseButton.LeftButton)
+            or not self.drag_start_pos
+        ):
+            super().mouseMoveEvent(event)
+            return
+
+        if (
+            event.position().toPoint() - self.drag_start_pos
+        ).manhattanLength() < QApplication.startDragDistance():
+            super().mouseMoveEvent(event)
+            return
+
+        from PySide6.QtCore import QMimeData
+        from PySide6.QtGui import QDrag, QPixmap
+
+        drag = QDrag(self)
+        mime = QMimeData()
+        payload = json.dumps({
+            "source": "shelf",
+            "offering_id": self.offering_data["offering_id"],
+            "course_code": self.offering_data["course_code"],
+            "short_name": self.offering_data.get("short_name", ""),
+            "consecutive": self.offering_data["consecutive_slots"],
+        }).encode("utf-8")
+        mime.setData("application/x-routine-session", payload)
+        drag.setMimeData(mime)
+
+        pixmap = QPixmap(self.size())
+        pixmap.fill(Qt.GlobalColor.transparent)
+        self.render(pixmap)
+        drag.setPixmap(pixmap)
+        drag.setHotSpot(event.position().toPoint())
+
+        drag.exec(Qt.DropAction.CopyAction)
+        self.drag_start_pos = None
+
+
+class OfferingShelfWidget(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumWidth(260)
+        self.setMaximumWidth(340)
+
+        main_layout = QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(8)
+
+        # Header card
+        header_card = QFrame()
+        header_card.setStyleSheet("""
+            QFrame {
+                background-color: #1e293b;
+                border: 1px solid #334155;
+                border-radius: 8px;
+                padding: 8px;
+            }
+        """)
+        h_layout = QVBoxLayout(header_card)
+        h_layout.setContentsMargins(8, 6, 8, 6)
+        h_layout.setSpacing(2)
+
+        title = QLabel("📚 Course Offerings")
+        title.setStyleSheet(
+            "font-size: 13px; font-weight: bold; color: #f1f5f9;"
+        )
+        h_layout.addWidget(title)
+
+        self.counter_label = QLabel("0 offerings")
+        self.counter_label.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        h_layout.addWidget(self.counter_label)
+
+        hint = QLabel("Drag any pending course directly onto a grid slot.")
+        hint.setStyleSheet(
+            "color: #64748b; font-size: 10px; font-style: italic;"
+        )
+        h_layout.addWidget(hint)
+        main_layout.addWidget(header_card)
+
+        # Scroll area for cards
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setStyleSheet("""
+            QScrollArea {
+                background-color: transparent;
+                border: none;
+            }
+        """)
+
+        self.cards_container = QWidget()
+        self.cards_layout = QVBoxLayout(self.cards_container)
+        self.cards_layout.setContentsMargins(0, 0, 0, 0)
+        self.cards_layout.setSpacing(8)
+        self.cards_layout.addStretch()
+
+        self.scroll.setWidget(self.cards_container)
+        main_layout.addWidget(self.scroll, 1)
+
+    def update_offerings(self, stats: list):
+        # Clear existing cards
+        while self.cards_layout.count() > 1:
+            child = self.cards_layout.takeAt(0)
+            if child.widget():
+                child.widget().deleteLater()
+
+        total_req = sum(item["weekly_sessions"] for item in stats)
+        total_sched = sum(item["scheduled_sessions"] for item in stats)
+        remaining = total_req - total_sched
+
+        if remaining == 0 and total_req > 0:
+            self.counter_label.setText(
+                f"All {total_sched}/{total_req} sessions scheduled! ✔"
+            )
+            self.counter_label.setStyleSheet(
+                "color: #34d399; font-weight: bold; font-size: 11px;"
+            )
+        else:
+            self.counter_label.setText(
+                f"{total_sched}/{total_req} scheduled • {remaining} unassigned"
+            )
+            self.counter_label.setStyleSheet(
+                "color: #fbbf24; font-size: 11px;"
+            )
+
+        for item in stats:
+            card = DraggableOfferingCard(item, self.cards_container)
+            self.cards_layout.insertWidget(
+                self.cards_layout.count() - 1, card
+            )
+
+
+class GeneratePage(QWidget):
+    def __init__(self):
+        super().__init__()
+
+        self.selected_plan_id = None
+        self.plan_records = {}
+        self.department_records = {}
+        self.batch_records = {}
+        self.semester_records = {}
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(30, 24, 30, 24)
+        layout.setSpacing(15)
+
+        title = QLabel("Routine Generator & Organizer")
+        title.setStyleSheet(TITLE_STYLE)
+        layout.addWidget(title)
+
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self.create_plan_page())
+        self.pages.addWidget(self.create_builder_page())
+
+        layout.addWidget(self.pages)
+        self.refresh_plans()
+
+    def create_plan_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(15)
+
+        description = QLabel(
+            "Create a routine for your Batch and Semester. Once created, you can automatically "
+            "place all slots with 1-click OR-Tools solver, organize them smoothly with drag & drop, "
+            "and preview & export the final PDF."
+        )
+        description.setWordWrap(True)
+        description.setStyleSheet(INFO_STYLE)
+        layout.addWidget(description)
+
+        group = QGroupBox("Create Batch Routine")
+        group.setStyleSheet(CARD_STYLE)
+
+        form = QFormLayout(group)
+        form.setSpacing(12)
+        form.setFieldGrowthPolicy(
+            QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
+        )
+
+        self.department_input = QComboBox()
+        self.batch_input = QComboBox()
+        self.semester_input = QComboBox()
+
+        self.plan_name_input = QLineEdit()
+        self.plan_name_input.setMaxLength(150)
+        self.plan_name_input.setPlaceholderText(
+            "Example: CSE 18th Batch — 2-2"
+        )
+
+        self.session_input = QLineEdit()
+        self.session_input.setMaxLength(9)
+        self.session_input.setPlaceholderText("Example: 2025-2026")
+        self.session_input.setText(
+            f"{date.today().year}-{date.today().year + 1}"
+        )
+
+        form.addRow("Department:", self.department_input)
+        form.addRow("Batch:", self.batch_input)
+        form.addRow("Semester:", self.semester_input)
+        form.addRow("Routine Name:", self.plan_name_input)
+        form.addRow("Academic Session:", self.session_input)
+
+        self.create_button = QPushButton("Create & Open Routine")
+        self.create_button.setStyleSheet(PRIMARY_BUTTON_STYLE)
+        self.create_button.clicked.connect(self.create_plan)
+
+        form.addRow("", self.create_button)
+        layout.addWidget(group)
+
+        self.plans_table = QTableWidget(0, 7)
+        self.plans_table.setHorizontalHeaderLabels([
+            "ID",
+            "Department",
+            "Batch",
+            "Semester",
+            "Routine Name",
+            "Session",
+            "Status",
+        ])
+        self.plans_table.setStyleSheet(TABLE_STYLE)
+        self.plans_table.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers
+        )
+        self.plans_table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
+        self.plans_table.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection
+        )
+
+        header = self.plans_table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+
+        self.plans_table.cellDoubleClicked.connect(
+            lambda _row, _column: self.open_selected_plan()
+        )
+
+        layout.addWidget(self.plans_table, 1)
+
+        self.open_button = QPushButton("Open Selected Routine")
+        self.open_button.setStyleSheet(PRIMARY_BUTTON_STYLE)
+        self.open_button.clicked.connect(self.open_selected_plan)
+
+        self.edit_button = QPushButton("Edit Routine")
+        self.edit_button.clicked.connect(self.edit_selected_plan)
+
+        self.delete_button = QPushButton("Delete Routine")
+        self.delete_button.setStyleSheet(DANGER_BUTTON_STYLE)
+        self.delete_button.clicked.connect(self.delete_selected_plan)
+
+        actions = QHBoxLayout()
+        actions.addWidget(self.open_button)
+        actions.addWidget(self.edit_button)
+        actions.addWidget(self.delete_button)
+        actions.addStretch()
+        layout.addLayout(actions)
+
+        self.plans_table.itemSelectionChanged.connect(self.update_plan_actions)
+        self.update_plan_actions()
+
+        self.department_input.currentIndexChanged.connect(
+            self.load_batch_options
+        )
+        self.batch_input.currentIndexChanged.connect(
+            self.load_semester_options
+        )
+        self.semester_input.currentIndexChanged.connect(
+            self.update_create_button
+        )
+
+        return page
+
+    def create_builder_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+
+        # Top action toolbar
+        top_bar = QHBoxLayout()
+        back_button = QPushButton("← Back to Routines")
+        back_button.setStyleSheet("""
+            QPushButton {
+                background: #1e293b;
+                color: #e2e8f0;
+                border: 1px solid #334155;
+                padding: 8px 14px;
+                border-radius: 6px;
+                font-weight: 500;
+            }
+            QPushButton:hover {
+                background: #334155;
+            }
+        """)
+        back_button.clicked.connect(self.back_to_plans)
+        top_bar.addWidget(back_button)
+        top_bar.addStretch()
+
+        # Re-Schedule Button (Optional reset)
+        self.auto_btn = QPushButton("🔄 Re-Schedule All")
+        self.auto_btn.setStyleSheet("""
+            QPushButton {
+                background: #1e293b;
+                color: #a5b4fc;
+                font-weight: bold;
+                border: 1px solid #4f46e5;
+                border-radius: 6px;
+                padding: 8px 14px;
+                font-size: 12px;
+            }
+            QPushButton:hover {
+                background: #312e81;
+                color: #ffffff;
+            }
+        """)
+        self.auto_btn.setToolTip(
+            "Re-run auto-scheduler to re-optimize all course slots automatically"
+        )
+        self.auto_btn.clicked.connect(self.handle_auto_schedule)
+        top_bar.addWidget(self.auto_btn)
+
+        # Clear Slots Button
+        self.clear_btn = QPushButton("🗑 Clear Grid")
+        self.clear_btn.setStyleSheet("""
+            QPushButton {
+                background: #1e293b;
+                color: #fca5a5;
+                border: 1px solid #7f1d1d;
+                padding: 8px 14px;
+                border-radius: 6px;
+                font-size: 12px;
+            }
+            QPushButton:hover {
+                background: #450a0a;
+            }
+        """)
+        self.clear_btn.clicked.connect(self.handle_clear_slots)
+        top_bar.addWidget(self.clear_btn)
+
+        # Preview & Generate PDF Button (Primary Action)
+        self.preview_btn = QPushButton("📄 Preview & Generate PDF")
+        self.preview_btn.setStyleSheet("""
+            QPushButton {
+                background: #059669;
+                color: #ffffff;
+                font-weight: bold;
+                border: none;
+                border-radius: 6px;
+                padding: 9px 22px;
+                font-size: 13px;
+            }
+            QPushButton:hover {
+                background: #047857;
+            }
+        """)
+        self.preview_btn.setToolTip(
+            "Preview complete A4 routine and export/save as PDF"
+        )
+        self.preview_btn.clicked.connect(self.handle_preview_pdf)
+        top_bar.addWidget(self.preview_btn)
+
+        layout.addLayout(top_bar)
+
+        # Routine info banner
+        self.plan_heading = QLabel()
+        self.plan_heading.setTextFormat(Qt.TextFormat.PlainText)
+        self.plan_heading.setWordWrap(True)
+        self.plan_heading.setStyleSheet("""
+            color: #6ee7b7;
+            background: #0b3227;
+            padding: 12px 16px;
+            border: 1px solid #065f46;
+            border-radius: 8px;
+            font-weight: bold;
+            font-size: 13px;
+        """)
+        layout.addWidget(self.plan_heading)
+
+        # Horizontal Workspace: Grid on Left, Offerings Shelf on Right
+        workspace = QHBoxLayout()
+        workspace.setSpacing(14)
+
+        # Left column: Grid + Feedback label
+        grid_col = QVBoxLayout()
+        grid_col.setSpacing(8)
+
+        self.grid = RoutineGrid()
+        self.grid.session_moved.connect(self.handle_session_moved)
+        self.grid.offering_dropped.connect(self.handle_offering_dropped)
+        self.grid.unschedule_requested.connect(self.handle_unschedule_slot)
+        self.grid.slot_clicked.connect(self.handle_slot_clicked)
+        grid_col.addWidget(self.grid, 1)
+
+        self.selection_label = QLabel()
+        self.selection_label.setWordWrap(True)
+        self.selection_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.selection_label.setStyleSheet("""
+            color: #93c5fd;
+            background: #0f172a;
+            border: 1px solid #1e293b;
+            padding: 8px 12px;
+            border-radius: 6px;
+            font-size: 12px;
+        """)
+        grid_col.addWidget(self.selection_label)
+        workspace.addLayout(grid_col, 3)
+
+        # Right column: Course Offerings Shelf
+        self.shelf = OfferingShelfWidget()
+        workspace.addWidget(self.shelf, 1)
+
+        layout.addLayout(workspace, 1)
+        return page
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self.refresh_plans():
+            return
+        if self.pages.currentIndex() == 1:
+            self.load_selected_grid()
+
+    def refresh_plans(self):
+        try:
+            departments = {item.id: item for item in get_departments()}
+            batches = {item.id: item for item in get_batches()}
+            semesters = {item.id: item for item in get_semesters()}
+            plans = {item.id: item for item in get_routine_plans()}
+        except SQLAlchemyError as error:
+            self.create_button.setEnabled(False)
+            self.open_button.setEnabled(False)
+            self.edit_button.setEnabled(False)
+            self.delete_button.setEnabled(False)
+            self.grid.setEnabled(False)
+
+            QMessageBox.warning(
+                self,
+                "Could Not Load Database",
+                f"The routine data could not be loaded: {error}",
+            )
+            return False
+
+        self.department_records = departments
+        self.batch_records = batches
+        self.semester_records = semesters
+        self.plan_records = plans
+
+        previous_department = self.department_input.currentData()
+        self.department_input.blockSignals(True)
+        self.department_input.clear()
+
+        for department in self.department_records.values():
+            self.department_input.addItem(
+                f"{department.code} — {department.name}", department.id
+            )
+
+        index = self.department_input.findData(previous_department)
+        if index >= 0:
+            self.department_input.setCurrentIndex(index)
+
+        self.department_input.blockSignals(False)
+        self.load_batch_options()
+
+        self.plans_table.clearContents()
+        self.plans_table.setRowCount(len(self.plan_records))
+
+        for row, plan in enumerate(self.plan_records.values()):
+            department = self.department_records.get(plan.department_id)
+            semester = self.semester_records.get(plan.semester_id)
+            batch = (
+                self.batch_records.get(semester.batch_id) if semester else None
+            )
+
+            values = [
+                str(plan.id),
+                department.code if department else "Unknown",
+                batch.name if batch else "Not assigned",
+                semester_name(semester) if semester else "Not assigned",
+                plan.name,
+                plan.academic_session,
+                plan.status,
+            ]
+
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                if column == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, plan.id)
+                self.plans_table.setItem(row, column, item)
+
+            if plan.id == self.selected_plan_id:
+                self.plans_table.selectRow(row)
+
+        self.update_plan_actions()
+        return True
+
+    def update_plan_actions(self):
+        row = self.plans_table.currentRow()
+        item = self.plans_table.item(row, 0) if row >= 0 else None
+        plan_id = item.data(Qt.ItemDataRole.UserRole) if item else None
+        plan = self.plan_records.get(plan_id)
+        self.open_button.setEnabled(plan is not None)
+        editable = plan is not None and plan.status == "Draft"
+        self.edit_button.setEnabled(editable)
+        self.delete_button.setEnabled(editable)
+
+    def selected_plan_for_action(self):
+        row = self.plans_table.currentRow()
+        item = self.plans_table.item(row, 0) if row >= 0 else None
+        if item is None:
+            QMessageBox.information(
+                self, "Select Routine", "Select a routine first."
+            )
+            return None
+        plan_id = item.data(Qt.ItemDataRole.UserRole)
+        if not self.refresh_plans():
+            return None
+        plan = self.plan_records.get(plan_id)
+        if plan is None:
+            QMessageBox.warning(
+                self, "Routine Missing", "This routine no longer exists."
+            )
+            return None
+        return plan
+
+    def plan_scope_text(self, plan):
+        department = self.department_records.get(plan.department_id)
+        semester = self.semester_records.get(plan.semester_id)
+        batch = self.batch_records.get(semester.batch_id) if semester else None
+        return (
+            f"{department.code if department else 'Unknown Department'} • "
+            f"{batch.name if batch else 'Batch not assigned'}\n"
+            f"{semester_name(semester) if semester else 'Semester not assigned'}"
+        )
+
+    def edit_selected_plan(self):
+        plan = self.selected_plan_for_action()
+        if plan is None:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Edit Routine Details")
+        dialog.setMinimumWidth(480)
+        layout = QVBoxLayout(dialog)
+        scope = QLabel(self.plan_scope_text(plan))
+        scope.setTextFormat(Qt.TextFormat.PlainText)
+        scope.setWordWrap(True)
+        layout.addWidget(scope)
+        form = QFormLayout()
+        name_input = QLineEdit(plan.name)
+        name_input.setMaxLength(150)
+        session_input = QLineEdit(plan.academic_session)
+        session_input.setMaxLength(9)
+        form.addRow("Routine Name:", name_input)
+        form.addRow("Academic Session:", session_input)
+        layout.addLayout(form)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        try:
+            while dialog.exec() == QDialog.DialogCode.Accepted:
+                try:
+                    update_routine_plan(
+                        plan_id=plan.id,
+                        department_id=plan.department_id,
+                        name=name_input.text(),
+                        academic_session=session_input.text(),
+                        semester_id=plan.semester_id,
+                    )
+                except (ValueError, SQLAlchemyError) as error:
+                    QMessageBox.warning(self, "Cannot Edit Routine", str(error))
+                    continue
+                self.selected_plan_id = plan.id
+                self.refresh_plans()
+                break
+        finally:
+            dialog.deleteLater()
+
+    def delete_selected_plan(self):
+        plan = self.selected_plan_for_action()
+        if plan is None:
+            return
+        confirmation = QMessageBox.question(
+            self,
+            "Delete Routine",
+            f'Delete routine "{plan.name}" and all its occupied slots?\nThis cannot be undone.',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if confirmation != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            delete_routine_plan(plan.id)
+        except (ValueError, SQLAlchemyError) as error:
+            QMessageBox.warning(self, "Cannot Delete Routine", str(error))
+            return
+        self.selected_plan_id = None
+        self.refresh_plans()
+
+    def load_batch_options(self):
+        previous_batch = self.batch_input.currentData()
+        department_id = self.department_input.currentData()
+
+        self.batch_input.blockSignals(True)
+        self.batch_input.clear()
+
+        for batch in self.batch_records.values():
+            if batch.department_id == department_id:
+                self.batch_input.addItem(batch.name, batch.id)
+
+        index = self.batch_input.findData(previous_batch)
+        if index >= 0:
+            self.batch_input.setCurrentIndex(index)
+
+        self.batch_input.blockSignals(False)
+        self.load_semester_options()
+
+    def load_semester_options(self):
+        previous_semester = self.semester_input.currentData()
+        batch_id = self.batch_input.currentData()
+
+        self.semester_input.blockSignals(True)
+        self.semester_input.clear()
+
+        semesters = sorted(
+            self.semester_records.values(), key=lambda item: item.number
+        )
+
+        for semester in semesters:
+            if semester.batch_id == batch_id:
+                self.semester_input.addItem(
+                    semester_name(semester), semester.id
+                )
+
+        index = self.semester_input.findData(previous_semester)
+        if index >= 0:
+            self.semester_input.setCurrentIndex(index)
+
+        self.semester_input.blockSignals(False)
+        self.update_create_button()
+
+    def update_create_button(self):
+        self.create_button.setEnabled(
+            self.semester_input.currentData() is not None
+        )
+
+    def create_plan(self):
+        try:
+            plan_id = create_routine_plan(
+                department_id=self.department_input.currentData(),
+                name=self.plan_name_input.text(),
+                academic_session=self.session_input.text(),
+                semester_id=self.semester_input.currentData(),
+            )
+        except (ValueError, SQLAlchemyError) as error:
+            QMessageBox.warning(self, "Cannot Create Routine", str(error))
+            return
+
+        self.selected_plan_id = plan_id
+        self.plan_name_input.clear()
+
+        # Automatically schedule all courses immediately upon creation!
+        try:
+            auto_schedule_routine_plan(plan_id, clear_existing=True)
+        except Exception as error:
+            print("Auto-schedule on create:", error)
+
+        if not self.refresh_plans():
+            return
+
+        self.pages.setCurrentIndex(1)
+        self.load_selected_grid()
+
+    def open_selected_plan(self):
+        row = self.plans_table.currentRow()
+        if row < 0:
+            QMessageBox.information(
+                self, "Select Routine", "Select a routine from the list first."
+            )
+            return
+
+        item = self.plans_table.item(row, 0)
+        if item is None:
+            return
+
+        plan_id = item.data(Qt.ItemDataRole.UserRole)
+        if not self.refresh_plans():
+            return
+
+        plan = self.plan_records.get(plan_id)
+        if plan is None:
+            QMessageBox.warning(
+                self, "Routine Missing", "This routine no longer exists."
+            )
+            return
+
+        if plan.semester_id is None:
+            choices = []
+            for semester in sorted(
+                self.semester_records.values(),
+                key=lambda item: (item.batch_id, item.number),
+            ):
+                batch = self.batch_records.get(semester.batch_id)
+                if batch and batch.department_id == plan.department_id:
+                    choices.append(
+                        (
+                            semester.id,
+                            f"{batch.name} • {semester_name(semester)}",
+                        )
+                    )
+
+            if not choices:
+                QMessageBox.warning(
+                    self,
+                    "No Semester",
+                    "Add a Batch/Semester in Academic Data first.",
+                )
+                return
+
+            choice, accepted = QInputDialog.getItem(
+                self,
+                "Assign Routine",
+                "Choose Batch & Semester for this routine:",
+                [label for _, label in choices],
+                0,
+                False,
+            )
+            if not accepted:
+                return
+
+            semester_id = next(
+                item_id for item_id, label in choices if label == choice
+            )
+            try:
+                bind_routine_plan(plan_id, semester_id)
+            except (ValueError, SQLAlchemyError) as error:
+                QMessageBox.warning(
+                    self, "Cannot Assign Routine", str(error)
+                )
+                return
+
+        self.selected_plan_id = plan_id
+        if not self.refresh_plans():
+            return
+
+        # If routine is Draft and currently empty, auto-schedule automatically right away!
+        try:
+            existing_entries = get_routine_entries(plan_id)
+            if not existing_entries and plan.status == "Draft":
+                auto_schedule_routine_plan(plan_id, clear_existing=False)
+        except Exception as error:
+            print("Auto-schedule on open:", error)
+
+        self.pages.setCurrentIndex(1)
+        self.load_selected_grid()
+
+    def load_selected_grid(self):
+        self.grid.reload_slots()
+
+        plan = self.plan_records.get(self.selected_plan_id)
+        semester = (
+            self.semester_records.get(plan.semester_id) if plan else None
+        )
+        batch = (
+            self.batch_records.get(semester.batch_id) if semester else None
+        )
+
+        if plan is None or semester is None or batch is None:
+            self.plan_heading.setText("No valid Batch routine is open.")
+            self.selection_label.setText(
+                "Return to the list and open a routine."
+            )
+            return False
+
+        department = self.department_records.get(plan.department_id)
+        department_code = department.code if department else "Unknown"
+
+        self.plan_heading.setText(
+            f"Routine: {plan.name}  [{plan.status}]\n"
+            f"Department: {department_code}  •  Batch: {batch.name}  •  "
+            f"{semester_name(semester)}  •  Session: {plan.academic_session}"
+        )
+
+        is_draft = plan.status == "Draft"
+        self.grid.setEnabled(True)
+        self.auto_btn.setEnabled(is_draft)
+        self.clear_btn.setEnabled(is_draft)
+
+        try:
+            entries = get_routine_entries(plan.id)
+            offerings = {item.id: item for item in get_course_offerings()}
+            courses = {item.id: item for item in get_courses()}
+            teachers = {item.id: item for item in get_teachers()}
+            rooms = {item.id: item for item in get_rooms()}
+            stats = get_semester_offering_stats(plan.id, plan.semester_id)
+            self.shelf.update_offerings(stats)
+        except SQLAlchemyError as error:
+            self.selection_label.setText(
+                f"Could not load routine classes: {error}"
+            )
+            return False
+
+        columns = {
+            slot.number: column for column, slot in enumerate(self.grid.slots)
+        }
+
+        for entry in entries:
+            if (
+                entry.day_of_week not in WORKING_DAYS
+                or entry.slot_number not in columns
+            ):
+                continue
+
+            offering = offerings.get(entry.course_offering_id)
+            course = courses.get(offering.course_id) if offering else None
+            teacher = teachers.get(entry.teacher_id)
+            room = rooms.get(entry.room_id)
+
+            room_text = (
+                f"{room.room_name}"
+                if room
+                else "No Room"
+            )
+            course_code = (
+                (course.display_code or course.full_code)
+                if course
+                else "Unknown"
+            )
+            short_name = get_course_short_name(course, course.title if course else "")
+            teacher_code = teacher.code if teacher else "Unknown"
+            is_lab = course and course.course_category == "Lab"
+
+            display_header = (
+                f"📘 {course_code} ({short_name})"
+                if short_name
+                else f"📘 {course_code}"
+            )
+            item = QTableWidgetItem(
+                f"{display_header}\n👤 {teacher_code} • 📍 {room_text}"
+            )
+            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+
+            bold_font = QFont()
+            bold_font.setPointSize(10)
+            bold_font.setBold(True)
+            item.setFont(bold_font)
+
+            if is_lab:
+                item.setBackground(QColor("#082f49"))
+                item.setForeground(QColor("#38bdf8"))
+            else:
+                item.setBackground(QColor("#1e1b4b"))
+                item.setForeground(QColor("#e0e7ff"))
+
+            course_title = course.title if course else "Unknown"
+            teacher_name = teacher.name if teacher else "Unknown"
+            full_room_text = (
+                f"{room.building_name} - {room.room_name}"
+                if room
+                else "Not assigned"
+            )
+            tooltip = (
+                f"Course: {course_title} ({course_code})"
+                + (f" [{short_name}]" if short_name else "")
+                + f"\nType: {'Lab' if is_lab else 'Theory'}\n"
+                f"Teacher: {teacher_name} ({teacher_code})\n"
+                f"Room: {full_room_text}\n\n"
+                f"• Drag this card to another slot to move or swap\n"
+                f"• Right-click for options (Edit or Unschedule)"
+            )
+            item.setToolTip(tooltip)
+            item.setData(
+                Qt.ItemDataRole.UserRole,
+                {
+                    "is_occupied": True,
+                    "entry_id": entry.id,
+                    "offering_id": entry.course_offering_id,
+                    "day": entry.day_of_week,
+                    "slot_number": entry.slot_number,
+                    "course_code": course_code,
+                    "short_name": short_name,
+                    "teacher_code": teacher_code,
+                    "room_name": room_text,
+                    "category": "Lab" if is_lab else "Theory",
+                    "consecutive": (
+                        offering.consecutive_slots if offering else 1
+                    ),
+                },
+            )
+
+            row_idx = WORKING_DAYS.index(entry.day_of_week)
+            col_idx = columns[entry.slot_number]
+            self.grid.table.setItem(row_idx, col_idx, item)
+
+        total_sessions = sum(s["weekly_sessions"] for s in stats)
+        placed_sessions = sum(s["scheduled_sessions"] for s in stats)
+
+        if placed_sessions == total_sessions and total_sessions > 0:
+            self.selection_label.setText(
+                f"🎉 All {total_sessions} required sessions are automatically scheduled! "
+                "Drag cards on the grid to organize/swap, then click 'Preview & Generate PDF'."
+            )
+        else:
+            self.selection_label.setText(
+                f"Status: {placed_sessions}/{total_sessions} sessions scheduled. "
+                "Drag cards on the grid to organize or swap slots, or drag from the shelf. Click 'Preview & Generate PDF' when ready."
+            )
+
+        return True
+
+    def handle_auto_schedule(self):
+        plan = self.plan_records.get(self.selected_plan_id)
+        if plan is None or plan.status != "Draft":
+            return
+
+        answer = QMessageBox.question(
+            self,
+            "Auto-Schedule Routine",
+            "Automatically allocate slots for all course offerings?\n\n"
+            "• Respects teacher, room and batch conflict rules.\n"
+            "• Preserves consecutive slots without crossing lunch break.\n"
+            "• Existing slots in this draft routine will be re-optimized.\n\n"
+            "Continue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        try:
+            result = auto_schedule_routine_plan(plan.id, clear_existing=True)
+            self.load_selected_grid()
+
+            if result["success"]:
+                QMessageBox.information(
+                    self,
+                    "Auto-Schedule Complete",
+                    f"{result['message']}\n\n"
+                    "You can now drag and drop any class card on the grid to fine-tune the routine!",
+                )
+            else:
+                QMessageBox.warning(
+                    self, "Auto-Schedule Notice", result["message"]
+                )
+        except Exception as error:
+            QMessageBox.warning(
+                self, "Auto-Schedule Failed", f"An error occurred: {error}"
+            )
+
+    def handle_clear_slots(self):
+        plan = self.plan_records.get(self.selected_plan_id)
+        if plan is None or plan.status != "Draft":
+            return
+
+        answer = QMessageBox.question(
+            self,
+            "Clear Grid",
+            "Clear all classes from this draft routine grid?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        try:
+            entries = get_routine_entries(plan.id)
+            for e in entries:
+                delete_routine_entry(e.id)
+            self.load_selected_grid()
+            self.selection_label.setText("Grid cleared. All slots are now free.")
+        except Exception as error:
+            QMessageBox.warning(self, "Cannot Clear Slots", str(error))
+
+    def handle_session_moved(
+        self, src_day: str, src_slot: int, dst_day: str, dst_slot: int
+    ):
+        plan = self.plan_records.get(self.selected_plan_id)
+        if plan is None or plan.status != "Draft":
+            return
+
+        try:
+            move_routine_session(
+                plan_id=plan.id,
+                source_day=src_day,
+                source_slot=src_slot,
+                target_day=dst_day,
+                target_slot=dst_slot,
+            )
+            self.load_selected_grid()
+            self.selection_label.setText(
+                f"✅ Successfully moved/swapped session to {dst_day} Slot {dst_slot}!"
+            )
+        except Exception as error:
+            self.selection_label.setText(f"⚠️ Cannot move: {error}")
+            QMessageBox.warning(
+                self, "Cannot Move Class", f"Invalid move:\n\n{error}"
+            )
+
+    def handle_offering_dropped(
+        self, offering_id: int, dst_day: str, dst_slot: int
+    ):
+        plan = self.plan_records.get(self.selected_plan_id)
+        if plan is None or plan.status != "Draft":
+            return
+
+        try:
+            offerings = {item.id: item for item in get_course_offerings()}
+            courses = {item.id: item for item in get_courses()}
+            rooms = get_rooms()
+
+            offering = offerings.get(offering_id)
+            course = courses.get(offering.course_id) if offering else None
+
+            # Pick matching room
+            room_id = None
+            if course and course.course_category == "Lab":
+                lab_rooms = [
+                    r
+                    for r in rooms
+                    if r.room_type == "Lab"
+                    and r.department_id in (None, plan.department_id)
+                ]
+                if lab_rooms:
+                    room_id = lab_rooms[0].id
+            else:
+                theory_rooms = [
+                    r
+                    for r in rooms
+                    if r.room_type != "Lab"
+                    and r.department_id in (None, plan.department_id)
+                ]
+                if theory_rooms:
+                    room_id = theory_rooms[0].id
+
+            place_course_offering(
+                plan_id=plan.id,
+                semester_id=plan.semester_id,
+                offering_id=offering_id,
+                room_id=room_id,
+                day_of_week=dst_day,
+                starting_slot_number=dst_slot,
+            )
+            self.load_selected_grid()
+            self.selection_label.setText(
+                f"✅ Placed {course.display_code or course.full_code} on {dst_day} Slot {dst_slot}!"
+            )
+        except Exception as error:
+            self.selection_label.setText(f"⚠️ Cannot place offering: {error}")
+            QMessageBox.warning(
+                self, "Cannot Place Offering", f"Invalid placement:\n\n{error}"
+            )
+
+    def handle_unschedule_slot(self, day: str, slot: int):
+        plan = self.plan_records.get(self.selected_plan_id)
+        if plan is None or plan.status != "Draft":
+            return
+
+        try:
+            unschedule_slot_session(plan.id, day, slot)
+            self.load_selected_grid()
+            self.selection_label.setText(
+                f"🗑️ Class on {day} Slot {slot} unscheduled and returned to offerings shelf."
+            )
+        except Exception as error:
+            QMessageBox.warning(self, "Cannot Unschedule", str(error))
+
+    def handle_preview_pdf(self):
+        plan = self.plan_records.get(self.selected_plan_id)
+        if plan is None:
+            return
+
+        try:
+            entries = get_routine_entries(plan.id)
+            if not entries:
+                QMessageBox.information(
+                    self,
+                    "Empty Routine",
+                    "This routine currently has no scheduled classes.\n"
+                    "Use '⚡ Auto-Schedule Slots' or drag courses onto the grid before generating PDF.",
+                )
+                return
+
+            stats = get_semester_offering_stats(plan.id, plan.semester_id)
+            unassigned_count = sum(s["remaining_sessions"] for s in stats)
+
+            if unassigned_count > 0:
+                answer = QMessageBox.question(
+                    self,
+                    "Pending Offerings",
+                    f"Notice: {unassigned_count} session(s) are not yet scheduled on the grid.\n\n"
+                    "Do you want to proceed with previewing and generating the PDF anyway?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.Yes,
+                )
+                if answer != QMessageBox.StandardButton.Yes:
+                    return
+
+            snapshot = routine_pdf_snapshot(plan.id)
+            pdf_bytes = build_routine_pdf(snapshot)
+            dialog = RoutinePdfPreview(pdf_bytes, snapshot["name"], self)
+            dialog.exec()
+            dialog.deleteLater()
+        except Exception as error:
+            QMessageBox.warning(
+                self, "Cannot Preview / Generate PDF", str(error)
+            )
+
+    def handle_slot_clicked(self, day, slot_number):
+        plan = self.plan_records.get(self.selected_plan_id)
+        if (
+            plan is None
+            or plan.semester_id is None
+            or plan.status != "Draft"
+        ):
+            return
+
+        slot = next(
+            (item for item in self.grid.slots if item.number == slot_number),
+            None,
+        )
+        if slot is None:
+            return
+
+        try:
+            entries = get_routine_entries(plan.id, plan.semester_id)
+            existing = next(
+                (
+                    item
+                    for item in entries
+                    if item.day_of_week == day
+                    and item.slot_number == slot_number
+                ),
+                None,
+            )
+
+            dialog = RoutineCellDialog(
+                semester_id=plan.semester_id,
+                department_id=plan.department_id,
+                slot_label=f"{self.plan_heading.text()}\n{day} • {slot.label}",
+                parent=self,
+                current_offering_id=(
+                    existing.course_offering_id if existing else None
+                ),
+                current_room_id=existing.room_id if existing else None,
+            )
+        except (ValueError, SQLAlchemyError) as error:
+            QMessageBox.warning(self, "Cannot Open Class", str(error))
+            return
+
+        try:
+            while dialog.exec() == QDialog.DialogCode.Accepted:
+                offering_id, room_id = dialog.selected_values()
+                try:
+                    if existing is None:
+                        place_course_offering(
+                            plan_id=plan.id,
+                            semester_id=plan.semester_id,
+                            offering_id=offering_id,
+                            room_id=room_id,
+                            day_of_week=day,
+                            starting_slot_number=slot_number,
+                        )
+                    else:
+                        replace_routine_entry(
+                            entry_id=existing.id,
+                            offering_id=offering_id,
+                            room_id=room_id,
+                        )
+                except (ValueError, SQLAlchemyError) as error:
+                    QMessageBox.warning(self, "Cannot Save Class", str(error))
+                    continue
+
+                self.load_selected_grid()
+                self.selection_label.setText(
+                    f"Class saved • {day} • {slot.label}"
+                )
+                break
+        finally:
+            dialog.deleteLater()
+
+    def back_to_plans(self):
+        self.pages.setCurrentIndex(0)
+        self.refresh_plans()
+
+
+def create_generate_page() -> QWidget:
+    return GeneratePage()
