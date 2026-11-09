@@ -706,6 +706,70 @@ def unschedule_slot_session(plan_id: int, day_of_week: str, slot_number: int):
         session.commit()
 
 
+def _check_other_batch_conflicts(
+    session,
+    current_plan_id: int,
+    teacher_id: int,
+    room_id: int | None,
+    day: str,
+    slots: list,
+):
+    """
+    Ensure the teacher and room do NOT conflict with any OTHER batches
+    on the specified day and slots.
+    """
+    current_plan = session.get(RoutinePlan, current_plan_id)
+    if not current_plan or not current_plan.semester_id:
+        return
+    current_sem = session.get(Semester, current_plan.semester_id)
+    current_batch_id = current_sem.batch_id if current_sem else None
+
+    slot_numbers = [s.number for s in slots]
+
+    other_entries = list(
+        session.scalars(
+            select(RoutineEntry).where(
+                RoutineEntry.routine_plan_id != current_plan_id,
+                RoutineEntry.day_of_week == day,
+                RoutineEntry.slot_number.in_(slot_numbers),
+            )
+        ).all()
+    )
+    if not other_entries:
+        return
+
+    sem_batch_map = dict(
+        session.execute(select(Semester.id, Semester.batch_id)).all()
+    )
+
+    teacher = session.get(Teacher, teacher_id)
+    room = session.get(Room, room_id) if room_id is not None else None
+
+    for existing in other_entries:
+        other_batch_id = sem_batch_map.get(existing.semester_id)
+        # Only check conflicts with OTHER batches
+        if other_batch_id is not None and other_batch_id != current_batch_id:
+            other_batch = session.get(Batch, other_batch_id)
+            other_plan = session.get(RoutinePlan, existing.routine_plan_id)
+            batch_label = (
+                f"{other_batch.name} ({other_plan.name if other_plan else 'Routine'})"
+                if other_batch
+                else "Another Batch"
+            )
+
+            if existing.teacher_id == teacher_id:
+                t_label = f"Teacher {teacher.code}" if teacher else "This teacher"
+                raise ValueError(
+                    f"{t_label} is already teaching {batch_label} on {day} Slot {existing.slot_number}."
+                )
+
+            if room_id is not None and existing.room_id == room_id:
+                r_label = f"Room {room.room_name}" if room else f"Room {room_id}"
+                raise ValueError(
+                    f"{r_label} is already booked by {batch_label} on {day} Slot {existing.slot_number}."
+                )
+
+
 def move_routine_session(
     plan_id: int,
     source_day: str,
@@ -713,7 +777,7 @@ def move_routine_session(
     target_day: str,
     target_slot: int,
 ):
-    """Move a full class session (including consecutive slots) from source to target slot."""
+    """Move or interchange a class session from source to target slot."""
     if source_day == target_day and source_slot == target_slot:
         return True
 
@@ -746,8 +810,13 @@ def move_routine_session(
                 lunch_end,
             )
             source_entry_ids = {e.id for e in source_entries}
-            min_source_slot = min(e.slot_number for e in source_entries)
+            source_slot_numbers = {e.slot_number for e in source_entries}
 
+            # If user dropped on another slot of the SAME session, do nothing
+            if source_day == target_day and target_slot in source_slot_numbers:
+                return True
+
+            min_source_slot = min(e.slot_number for e in source_entries)
             slot_offset = source_slot - min_source_slot
             new_starting_slot = target_slot - slot_offset
             if new_starting_slot < 1:
@@ -756,22 +825,7 @@ def move_routine_session(
             consec = len(source_entries)
             target_slot_numbers = list(range(new_starting_slot, new_starting_slot + consec))
 
-            for s_num in target_slot_numbers:
-                if s_num not in slot_map:
-                    raise ValueError(f"Slot {s_num} does not exist in the daily schedule.")
-
-            selected_slots = [slot_map[s_num] for s_num in target_slot_numbers]
-
-            for slot in selected_slots:
-                if slot.start_time < lunch_end and slot.end_time > lunch_start:
-                    raise ValueError("A class cannot overlap lunch break.")
-
-            for prev, nxt in zip(selected_slots, selected_slots[1:]):
-                gap = time_to_minutes(nxt.start_time) - time_to_minutes(prev.end_time)
-                crosses_lunch = prev.end_time <= lunch_start and nxt.start_time >= lunch_end
-                if gap != short_break or crosses_lunch:
-                    raise ValueError("Consecutive class cannot cross lunch break.")
-
+            # Check if target slot(s) already contain another class in this routine
             target_entries_in_plan = list(
                 session.scalars(
                     select(RoutineEntry).where(
@@ -783,6 +837,7 @@ def move_routine_session(
             )
             target_other_entries = [e for e in target_entries_in_plan if e.id not in source_entry_ids]
 
+            # If target is occupied, SWAP / INTERCHANGE with that session!
             if target_other_entries:
                 first_target_entry = target_other_entries[0]
                 target_session_entries = _class_entries(
@@ -802,44 +857,30 @@ def move_routine_session(
                     target_min_slot,
                 )
 
-            teacher = session.get(Teacher, source_entry.teacher_id)
-            semester = session.get(Semester, plan.semester_id)
-            batch = session.get(Batch, semester.batch_id) if semester else None
+            # Otherwise, target is FREE: move session into the free slots
+            for s_num in target_slot_numbers:
+                if s_num not in slot_map:
+                    raise ValueError(f"Slot {s_num} does not exist in the daily schedule.")
 
-            possible_conflicts = list(
-                session.scalars(
-                    select(RoutineEntry).where(
-                        RoutineEntry.routine_plan_id != plan.id,
-                        RoutineEntry.day_of_week == target_day,
-                        RoutineEntry.start_time < selected_slots[-1].end_time,
-                        RoutineEntry.end_time > selected_slots[0].start_time,
-                    )
-                ).all()
+            selected_slots = [slot_map[s_num] for s_num in target_slot_numbers]
+
+            for slot in selected_slots:
+                if slot.start_time < lunch_end and slot.end_time > lunch_start:
+                    raise ValueError("A class cannot overlap lunch break.")
+
+            for prev, nxt in zip(selected_slots, selected_slots[1:]):
+                gap = time_to_minutes(nxt.start_time) - time_to_minutes(prev.end_time)
+                crosses_lunch = prev.end_time <= lunch_start and nxt.start_time >= lunch_end
+                if gap != short_break or crosses_lunch:
+                    raise ValueError("Consecutive class cannot cross lunch break.")
+
+            # Check conflicts against other batches
+            _check_other_batch_conflicts(
+                session, plan.id, source_entry.teacher_id, source_entry.room_id, target_day, selected_slots
             )
-
-            semester_batch_ids = dict(
-                session.execute(select(Semester.id, Semester.batch_id)).all()
-            )
-
-            for existing in possible_conflicts:
-                overlaps = any(
-                    existing.start_time < slot.end_time and existing.end_time > slot.start_time
-                    for slot in selected_slots
-                )
-                if not overlaps:
-                    continue
-
-                if semester_batch_ids.get(existing.semester_id) == (batch.id if batch else None):
-                    raise ValueError(f"This Batch already has a class in another routine on {target_day}.\n\n{describe_entry(session, existing)}")
-                elif existing.teacher_id == teacher.id:
-                    raise ValueError(f"Teacher {teacher.code} is already assigned on {target_day}.\n\n{describe_entry(session, existing)}")
-                elif source_entry.room_id is not None and existing.room_id == source_entry.room_id:
-                    room = session.get(Room, source_entry.room_id)
-                    room_name = room.room_name if room else "Room"
-                    raise ValueError(f"Room {room_name} is already booked on {target_day}.\n\n{describe_entry(session, existing)}")
 
             source_entries.sort(key=lambda e: e.slot_number)
-            # Stage into temporary slots to prevent any intermediate unique constraint collision
+            # Stage into temporary slots
             for idx, entry in enumerate(source_entries):
                 entry.slot_number = 9000 + idx
             session.flush()
@@ -867,7 +908,7 @@ def swap_routine_sessions(
     day2: str,
     slot2: int,
 ):
-    """Swap two class sessions on the routine grid."""
+    """Swap / interchange two class sessions on the routine grid."""
     if day1 == day2 and slot1 == slot2:
         return True
 
@@ -903,76 +944,98 @@ def swap_routine_sessions(
             sess1_entries = _class_entries(session, entry1, short_break, lunch_start, lunch_end)
             sess2_entries = _class_entries(session, entry2, short_break, lunch_start, lunch_end)
 
+            sess1_ids = {e.id for e in sess1_entries}
+            sess2_ids = {e.id for e in sess2_entries}
+
+            if sess1_ids == sess2_ids:
+                return True
+
             sess1_start = min(e.slot_number for e in sess1_entries)
             sess2_start = min(e.slot_number for e in sess2_entries)
 
             consec1 = len(sess1_entries)
             consec2 = len(sess2_entries)
 
-            dest1_slot_nums = list(range(sess2_start, sess2_start + consec1))
-            dest2_slot_nums = list(range(sess1_start, sess1_start + consec2))
+            # Determine destination slot numbers for both sessions
+            if consec1 == consec2:
+                # Same size (1-slot with 1-slot, or 2-slot with 2-slot)
+                dest1_slot_nums = list(range(sess2_start, sess2_start + consec1))
+                dest2_slot_nums = list(range(sess1_start, sess1_start + consec2))
+            elif day1 == day2 and (sess1_start + consec1 == sess2_start or sess2_start + consec2 == sess1_start):
+                # Same day and adjacent: invert their order!
+                min_span = min(sess1_start, sess2_start)
+                if sess1_start < sess2_start:
+                    dest2_slot_nums = list(range(min_span, min_span + consec2))
+                    dest1_slot_nums = list(range(min_span + consec2, min_span + consec2 + consec1))
+                else:
+                    dest1_slot_nums = list(range(min_span, min_span + consec1))
+                    dest2_slot_nums = list(range(min_span + consec1, min_span + consec1 + consec2))
+            else:
+                dest1_slot_nums = list(range(sess2_start, sess2_start + consec1))
+                dest2_slot_nums = list(range(sess1_start, sess1_start + consec2))
+
+                # Check if dest slots conflict with any OTHER entries in this plan
+                all_current_entries = list(
+                    session.scalars(
+                        select(RoutineEntry).where(RoutineEntry.routine_plan_id == plan.id)
+                    ).all()
+                )
+                plan_occupied = {
+                    (e.day_of_week, e.slot_number): e.id
+                    for e in all_current_entries
+                    if e.id not in sess1_ids and e.id not in sess2_ids
+                }
+
+                for s in dest1_slot_nums:
+                    if (day2, s) in plan_occupied:
+                        raise ValueError(
+                            f"Cannot interchange: Slot {s} on {day2} is occupied by another class. Please swap with a session of matching duration or a free slot."
+                        )
+                for s in dest2_slot_nums:
+                    if (day1, s) in plan_occupied:
+                        raise ValueError(
+                            f"Cannot interchange: Slot {s} on {day1} is occupied by another class. Please swap with a session of matching duration or a free slot."
+                        )
 
             for s in dest1_slot_nums + dest2_slot_nums:
                 if s not in slot_map:
-                    raise ValueError("Cannot swap: target slots exceed daily schedule limit.")
+                    raise ValueError(f"Cannot swap: Slot {s} exceeds the daily schedule limit.")
 
             dest1_slots = [slot_map[s] for s in dest1_slot_nums]
             dest2_slots = [slot_map[s] for s in dest2_slot_nums]
 
-            def check_lunch(slots_list):
+            def validate_lunch_and_breaks(slots_list, label):
                 for slot in slots_list:
                     if slot.start_time < lunch_end and slot.end_time > lunch_start:
-                        raise ValueError("Cannot swap: a class would overlap lunch break.")
+                        raise ValueError(f"Cannot swap: {label} would overlap lunch break.")
                 for prev, nxt in zip(slots_list, slots_list[1:]):
                     gap = time_to_minutes(nxt.start_time) - time_to_minutes(prev.end_time)
                     crosses_lunch = prev.end_time <= lunch_start and nxt.start_time >= lunch_end
                     if gap != short_break or crosses_lunch:
-                        raise ValueError("Cannot swap: a consecutive class would cross lunch break.")
+                        raise ValueError(f"Cannot swap: {label} cannot cross lunch break.")
 
-            check_lunch(dest1_slots)
-            check_lunch(dest2_slots)
+            validate_lunch_and_breaks(dest1_slots, "Session 1")
+            validate_lunch_and_breaks(dest2_slots, "Session 2")
 
-            other_entries = list(
-                session.scalars(
-                    select(RoutineEntry).where(RoutineEntry.routine_plan_id != plan.id)
-                ).all()
+            # Check other batch conflicts for Session 1 at its destination (day2, dest1_slots)
+            _check_other_batch_conflicts(
+                session, plan.id, entry1.teacher_id, entry1.room_id, day2, dest1_slots
             )
-            t_busy = {(e.teacher_id, e.day_of_week, e.slot_number) for e in other_entries}
-            r_busy = {(e.room_id, e.day_of_week, e.slot_number) for e in other_entries if e.room_id is not None}
+            # Check other batch conflicts for Session 2 at its destination (day1, dest2_slots)
+            _check_other_batch_conflicts(
+                session, plan.id, entry2.teacher_id, entry2.room_id, day1, dest2_slots
+            )
 
-            for s_obj in dest1_slots:
-                if (entry1.teacher_id, day2, s_obj.number) in t_busy:
-                    t = session.get(Teacher, entry1.teacher_id)
-                    raise ValueError(f"Teacher {t.code if t else 'Teacher'} has a conflict in another routine on {day2} Slot {s_obj.number}.")
-                if entry1.room_id is not None and (entry1.room_id, day2, s_obj.number) in r_busy:
-                    r = session.get(Room, entry1.room_id)
-                    raise ValueError(f"Room {r.room_name if r else 'Room'} is booked in another routine on {day2} Slot {s_obj.number}.")
-
-            for s_obj in dest2_slots:
-                if (entry2.teacher_id, day1, s_obj.number) in t_busy:
-                    t = session.get(Teacher, entry2.teacher_id)
-                    raise ValueError(f"Teacher {t.code if t else 'Teacher'} has a conflict in another routine on {day1} Slot {s_obj.number}.")
-                if entry2.room_id is not None and (entry2.room_id, day1, s_obj.number) in r_busy:
-                    r = session.get(Room, entry2.room_id)
-                    raise ValueError(f"Room {r.room_name if r else 'Room'} is booked in another routine on {day1} Slot {s_obj.number}.")
-
-            # Phase 1: Stage session 1 to temporary slots to vacate day1/slot1 completely
+            # Execution: Stage both sessions to temporary negative/high slot numbers to avoid unique collision
             sess1_entries.sort(key=lambda e: e.slot_number)
-            for idx, entry in enumerate(sess1_entries):
-                entry.slot_number = 9000 + idx
-            session.flush()
-
-            # Phase 2: Move session 2 to its destination (day1, dest2_slots)
             sess2_entries.sort(key=lambda e: e.slot_number)
+
+            for idx, entry in enumerate(sess1_entries):
+                entry.slot_number = 9100 + idx
             for idx, entry in enumerate(sess2_entries):
-                s_obj = dest2_slots[idx]
-                entry.day_of_week = day1
-                entry.slot_number = s_obj.number
-                entry.start_time = s_obj.start_time
-                entry.end_time = s_obj.end_time
+                entry.slot_number = 9200 + idx
             session.flush()
 
-            # Phase 3: Move session 1 from staging to its destination (day2, dest1_slots)
             for idx, entry in enumerate(sess1_entries):
                 s_obj = dest1_slots[idx]
                 entry.day_of_week = day2
@@ -980,6 +1043,14 @@ def swap_routine_sessions(
                 entry.start_time = s_obj.start_time
                 entry.end_time = s_obj.end_time
 
+            for idx, entry in enumerate(sess2_entries):
+                s_obj = dest2_slots[idx]
+                entry.day_of_week = day1
+                entry.slot_number = s_obj.number
+                entry.start_time = s_obj.start_time
+                entry.end_time = s_obj.end_time
+
+            session.flush()
             plan.updated_at = datetime.now()
             session.commit()
             return True
@@ -1019,6 +1090,7 @@ def get_semester_offering_stats(plan_id: int, semester_id: int) -> list[dict]:
                 "course_title": course.title if course else "Unknown",
                 "short_name": short_name,
                 "course_category": course.course_category if course else "Theory",
+                "credits": float(course.credits) if course else 0.0,
                 "teacher_id": o.teacher_id,
                 "teacher_code": teacher.code if teacher else "Unknown",
                 "teacher_name": teacher.name if teacher else "Unknown",

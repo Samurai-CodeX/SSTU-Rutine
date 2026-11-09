@@ -1,6 +1,9 @@
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog,
+    QFrame,
     QVBoxLayout,
+    QHBoxLayout,
     QFormLayout,
     QLabel,
     QComboBox,
@@ -11,6 +14,7 @@ from course_offering_service import get_course_offerings
 from course_service import get_courses
 from teacher_service import get_teachers
 from room_service import get_rooms
+from styles import PRIMARY_BUTTON_STYLE, CANCEL_BUTTON_STYLE
 
 
 class RoutineCellDialog(QDialog):
@@ -30,7 +34,12 @@ class RoutineCellDialog(QDialog):
         self.setWindowTitle(
             "Edit Class" if self.editing else "Place Class"
         )
-        self.setMinimumWidth(520)
+        self.setMinimumWidth(540)
+        self.setStyleSheet("""
+            QDialog {
+                background-color: #1e293b;
+            }
+        """)
 
         self.courses = {
             course.id: course
@@ -55,37 +64,105 @@ class RoutineCellDialog(QDialog):
         ]
 
         layout = QVBoxLayout(self)
-        layout.setSpacing(14)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(16)
+
+        # ── Slot header banner ────────────────────────────────────────
+        header_frame = QFrame()
+        header_frame.setStyleSheet("""
+            QFrame {
+                background-color: #0f172a;
+                border: 1px solid #334155;
+                border-left: 4px solid #6366f1;
+                border-radius: 8px;
+            }
+        """)
+        header_layout = QVBoxLayout(header_frame)
+        header_layout.setContentsMargins(14, 10, 14, 10)
+        header_layout.setSpacing(2)
+
+        title_lbl = QLabel("✏️ " + ("Edit Class" if self.editing else "Place Class"))
+        title_lbl.setStyleSheet(
+            "color: #a5b4fc; font-size: 13px; font-weight: bold;"
+            " background: transparent; border: none;"
+        )
+        header_layout.addWidget(title_lbl)
 
         heading = QLabel(slot_label)
         heading.setWordWrap(True)
-        layout.addWidget(heading)
+        heading.setStyleSheet(
+            "color: #94a3b8; font-size: 11px; background: transparent; border: none;"
+        )
+        header_layout.addWidget(heading)
+        layout.addWidget(header_frame)
+
+        # ── Form ──────────────────────────────────────────────────────
+        form_frame = QFrame()
+        form_frame.setStyleSheet("""
+            QFrame {
+                background-color: #0f172a;
+                border: 1px solid #273549;
+                border-radius: 10px;
+            }
+        """)
+        form_outer = QVBoxLayout(form_frame)
+        form_outer.setContentsMargins(16, 14, 16, 14)
 
         form = QFormLayout()
         form.setSpacing(12)
-        layout.addLayout(form)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        form_outer.addLayout(form)
+
+        # Style helper for form labels
+        def make_field_label(text: str) -> QLabel:
+            lbl = QLabel(text)
+            lbl.setStyleSheet(
+                "color: #64748b; font-size: 12px;"
+                " background: transparent; border: none;"
+            )
+            return lbl
 
         self.course_input = QComboBox()
         self.course_input.setMinimumContentsLength(30)
         self.course_input.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
-        form.addRow("Course:", self.course_input)
+        form.addRow(make_field_label("Course:"), self.course_input)
 
         self.teacher_label = QLabel()
         self.teacher_label.setWordWrap(True)
-        form.addRow("Assigned Teacher:", self.teacher_label)
+        self.teacher_label.setStyleSheet(
+            "color: #e2e8f0; font-size: 12px;"
+            " background: transparent; border: none;"
+        )
+        form.addRow(make_field_label("Teacher:"), self.teacher_label)
 
         self.requirement_label = QLabel()
         self.requirement_label.setWordWrap(True)
-        form.addRow("Requirement:", self.requirement_label)
+        self.requirement_label.setStyleSheet(
+            "color: #a5b4fc; font-size: 12px;"
+            " background: transparent; border: none;"
+        )
+        form.addRow(make_field_label("Requirement:"), self.requirement_label)
 
         self.room_input = QComboBox()
-        form.addRow("Room:", self.room_input)
+        form.addRow(make_field_label("Room:"), self.room_input)
 
+        layout.addWidget(form_frame)
+
+        # ── Info / warning message ────────────────────────────────────
         self.message_label = QLabel()
         self.message_label.setWordWrap(True)
+        self.message_label.setStyleSheet(
+            "color: #64748b; font-size: 11px; font-style: italic;"
+            " background: transparent;"
+        )
         layout.addWidget(self.message_label)
+
+        # ── Buttons ───────────────────────────────────────────────────
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
+        btn_row.addStretch()
 
         self.buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok
@@ -97,6 +174,10 @@ class RoutineCellDialog(QDialog):
         self.save_button.setText(
             "Save Changes" if self.editing else "Place Class"
         )
+        self.save_button.setStyleSheet(PRIMARY_BUTTON_STYLE)
+
+        cancel_button = self.buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        cancel_button.setStyleSheet(CANCEL_BUTTON_STYLE)
 
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
@@ -169,8 +250,8 @@ class RoutineCellDialog(QDialog):
             f"{teacher.code} — {teacher.name}"
         )
         self.requirement_label.setText(
-            f"{offering.weekly_sessions} session(s) per week\n"
-            f"{offering.consecutive_slots} slot(s) per session"
+            f"{offering.weekly_sessions} session(s)/week  •  "
+            f"{offering.consecutive_slots} slot(s)/session"
         )
 
         self.room_input.addItem("Assign room later", None)

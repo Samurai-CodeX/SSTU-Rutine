@@ -65,8 +65,11 @@ from routines_page import (
 
 from styles import (
     CARD_STYLE,
+    CANCEL_BUTTON_STYLE,
     DANGER_BUTTON_STYLE,
     PRIMARY_BUTTON_STYLE,
+    SECONDARY_BUTTON_STYLE,
+    SUCCESS_BUTTON_STYLE,
     TABLE_STYLE,
     TITLE_STYLE,
 )
@@ -145,7 +148,9 @@ class DraggableOfferingCard(QFrame):
         top_row.addStretch()
         layout.addLayout(top_row)
 
-        title_lbl = QLabel(offering_data["course_title"])
+        cr = offering_data.get("credits", "")
+        cr_text = f" • {cr} Cr" if cr else ""
+        title_lbl = QLabel(f"{offering_data['course_title']}{cr_text}")
         title_lbl.setStyleSheet("color: #94a3b8; font-size: 11px;")
         title_lbl.setWordWrap(True)
         layout.addWidget(title_lbl)
@@ -158,7 +163,7 @@ class DraggableOfferingCard(QFrame):
 
         bottom_row = QHBoxLayout()
         consec_str = (
-            f"({offering_data['consecutive_slots']} slots)"
+            f"({offering_data['consecutive_slots']} slots/day)"
             if offering_data["consecutive_slots"] > 1
             else ""
         )
@@ -443,6 +448,7 @@ class GeneratePage(QWidget):
         self.open_button.clicked.connect(self.open_selected_plan)
 
         self.edit_button = QPushButton("Edit Routine")
+        self.edit_button.setStyleSheet(SECONDARY_BUTTON_STYLE)
         self.edit_button.clicked.connect(self.edit_selected_plan)
 
         self.delete_button = QPushButton("Delete Routine")
@@ -480,19 +486,7 @@ class GeneratePage(QWidget):
         # Top action toolbar
         top_bar = QHBoxLayout()
         back_button = QPushButton("← Back to Routines")
-        back_button.setStyleSheet("""
-            QPushButton {
-                background: #1e293b;
-                color: #e2e8f0;
-                border: 1px solid #334155;
-                padding: 8px 14px;
-                border-radius: 6px;
-                font-weight: 500;
-            }
-            QPushButton:hover {
-                background: #334155;
-            }
-        """)
+        back_button.setStyleSheet(SECONDARY_BUTTON_STYLE)
         back_button.clicked.connect(self.back_to_plans)
         top_bar.addWidget(back_button)
         top_bar.addStretch()
@@ -505,13 +499,22 @@ class GeneratePage(QWidget):
                 color: #a5b4fc;
                 font-weight: bold;
                 border: 1px solid #4f46e5;
-                border-radius: 6px;
-                padding: 8px 14px;
-                font-size: 12px;
+                border-radius: 8px;
+                padding: 10px 16px;
+                font-size: 13px;
             }
             QPushButton:hover {
                 background: #312e81;
                 color: #ffffff;
+                border-color: #6366f1;
+            }
+            QPushButton:pressed {
+                background: #1e1b4b;
+            }
+            QPushButton:disabled {
+                background: #131c2e;
+                color: #475569;
+                border-color: #1e293b;
             }
         """)
         self.auto_btn.setToolTip(
@@ -526,13 +529,23 @@ class GeneratePage(QWidget):
             QPushButton {
                 background: #1e293b;
                 color: #fca5a5;
-                border: 1px solid #7f1d1d;
-                padding: 8px 14px;
-                border-radius: 6px;
-                font-size: 12px;
+                border: 1px solid #450a0a;
+                padding: 10px 16px;
+                border-radius: 8px;
+                font-size: 13px;
             }
             QPushButton:hover {
                 background: #450a0a;
+                color: #fecaca;
+                border-color: #ef4444;
+            }
+            QPushButton:pressed {
+                background: #7f1d1d;
+            }
+            QPushButton:disabled {
+                background: #131c2e;
+                color: #475569;
+                border-color: #1e293b;
             }
         """)
         self.clear_btn.clicked.connect(self.handle_clear_slots)
@@ -540,20 +553,7 @@ class GeneratePage(QWidget):
 
         # Preview & Generate PDF Button (Primary Action)
         self.preview_btn = QPushButton("📄 Preview & Generate PDF")
-        self.preview_btn.setStyleSheet("""
-            QPushButton {
-                background: #059669;
-                color: #ffffff;
-                font-weight: bold;
-                border: none;
-                border-radius: 6px;
-                padding: 9px 22px;
-                font-size: 13px;
-            }
-            QPushButton:hover {
-                background: #047857;
-            }
-        """)
+        self.preview_btn.setStyleSheet(SUCCESS_BUTTON_STYLE)
         self.preview_btn.setToolTip(
             "Preview complete A4 routine and export/save as PDF"
         )
@@ -568,10 +568,12 @@ class GeneratePage(QWidget):
         self.plan_heading.setWordWrap(True)
         self.plan_heading.setStyleSheet("""
             color: #6ee7b7;
-            background: #0b3227;
-            padding: 12px 16px;
+            background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                stop:0 #0b3227, stop:1 #0d2b22);
+            padding: 14px 18px;
             border: 1px solid #065f46;
-            border-radius: 8px;
+            border-left: 4px solid #10b981;
+            border-radius: 10px;
             font-weight: bold;
             font-size: 13px;
         """)
@@ -597,10 +599,11 @@ class GeneratePage(QWidget):
         self.selection_label.setTextFormat(Qt.TextFormat.PlainText)
         self.selection_label.setStyleSheet("""
             color: #93c5fd;
-            background: #0f172a;
-            border: 1px solid #1e293b;
-            padding: 8px 12px;
-            border-radius: 6px;
+            background: #0c1829;
+            border: 1px solid #1e3a5f;
+            border-left: 3px solid #3b82f6;
+            padding: 10px 14px;
+            border-radius: 8px;
             font-size: 12px;
         """)
         grid_col.addWidget(self.selection_label)
@@ -1032,10 +1035,11 @@ class GeneratePage(QWidget):
             teacher_code = teacher.code if teacher else "Unknown"
             is_lab = course and course.course_category == "Lab"
 
+            icon = "🧪" if is_lab else "📘"
             display_header = (
-                f"📘 {course_code} ({short_name})"
+                f"{icon} {course_code} ({short_name})"
                 if short_name
-                else f"📘 {course_code}"
+                else f"{icon} {course_code}"
             )
             item = QTableWidgetItem(
                 f"{display_header}\n👤 {teacher_code} • 📍 {room_text}"

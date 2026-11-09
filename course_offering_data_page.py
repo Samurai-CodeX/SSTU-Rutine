@@ -104,7 +104,7 @@ class CourseOfferingDataPage(QWidget):
         )
 
         self.weekly_sessions_input = QSpinBox()
-        self.weekly_sessions_input.setRange(1, 20)
+        self.weekly_sessions_input.setRange(1, 3)
         self.weekly_sessions_input.setValue(3)
         self.weekly_sessions_input.valueChanged.connect(
             self.update_requirement_summary
@@ -470,18 +470,28 @@ class CourseOfferingDataPage(QWidget):
             )
 
             if course is not None:
+                cr = float(course.credits)
                 if course.course_category == "Lab":
-                    self.consecutive_slots_input.setValue(
-                        2
+                    self.consecutive_slots_input.setValue(2)
+                    self.weekly_sessions_input.setValue(
+                        max(1, int(round(cr / 1.5)))
                     )
                 else:
-                    self.consecutive_slots_input.setValue(
-                        1
-                    )
+                    self.consecutive_slots_input.setValue(1)
+                    # Theory: 3 credit -> 3 slots/week, 2 credit -> 2 slots/week
+                    if cr >= 3.0:
+                        self.weekly_sessions_input.setValue(3)
+                    elif cr >= 2.0:
+                        self.weekly_sessions_input.setValue(2)
+                    else:
+                        self.weekly_sessions_input.setValue(1)
 
         self.update_requirement_summary()
 
     def update_requirement_summary(self):
+        course = self.course_records.get(
+            self.course_input.currentData()
+        )
         weekly_sessions = (
             self.weekly_sessions_input.value()
         )
@@ -493,10 +503,20 @@ class CourseOfferingDataPage(QWidget):
             * consecutive_slots
         )
 
+        info_parts = []
+        if course is not None:
+            info_parts.append(f"{course.credits} Cr {course.course_category}")
+        if consecutive_slots == 2:
+            info_parts.append("2 slots side-by-side in 1 day")
+        elif consecutive_slots > 2:
+            info_parts.append(f"{consecutive_slots} consecutive slots")
+
+        extra_info = f" • ({', '.join(info_parts)})" if info_parts else ""
+
         self.requirement_summary.setText(
             f"{weekly_sessions} session(s) per week"
             f" × {consecutive_slots} slot(s)"
-            f" = {total_slots} occupied slot(s)"
+            f" = {total_slots} occupied slot(s){extra_info}"
         )
 
     def load_offerings(self):
@@ -796,13 +816,11 @@ class CourseOfferingDataPage(QWidget):
 
     def reset_form(self):
         self.selected_offering_id = None
-        self.weekly_sessions_input.setValue(3)
-        self.consecutive_slots_input.setValue(1)
         self.offering_table.clearSelection()
         self.save_button.setText(
             "Save Course Offering"
         )
-        self.update_requirement_summary()
+        self.handle_course_change()
 
 
 def create_course_offering_data_page() -> QWidget:

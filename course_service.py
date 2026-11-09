@@ -162,9 +162,9 @@ def clean_course_values(
             "Credits must be greater than zero."
         )
 
-    if clean_credits > Decimal("20.00"):
+    if clean_credits > Decimal("3.00"):
         raise ValueError(
-            "Credits cannot be greater than 20."
+            "Credits cannot be greater than 3.00."
         )
 
     return (

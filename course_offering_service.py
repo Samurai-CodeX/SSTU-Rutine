@@ -11,6 +11,23 @@ from models import (
 )
 
 
+def calculate_offering_defaults(credits: float, category: str) -> tuple[int, int]:
+    """
+    Returns (weekly_sessions, consecutive_slots) based on course credits and category.
+    - Theory: weekly_sessions = round(credits), consecutive_slots = 1
+    - Lab: weekly_sessions = max(1, round(credits / 1.5)), consecutive_slots = 2 (pasha pashi 2 slot)
+    """
+    cr = float(credits)
+    if category == "Lab":
+        return max(1, int(round(cr / 1.5))), 2
+    # Theory: 3 credit -> 3 slots/week, 2 credit -> 2 slots/week
+    if cr >= 3.0:
+        return 3, 1
+    elif cr >= 2.0:
+        return 2, 1
+    return 1, 1
+
+
 def validate_session_requirements(
     weekly_sessions: int,
     consecutive_slots: int,
@@ -110,12 +127,15 @@ def create_course_offering(
     )
 
     with SessionLocal() as session:
-        validate_offering_references(
+        semester, batch, course, teacher = validate_offering_references(
             session,
             semester_id,
             course_id,
             teacher_id,
         )
+
+        if course.course_category == "Lab" and consecutive_slots < 2:
+            consecutive_slots = 2
 
         offering = CourseOffering(
             semester_id=semester_id,
@@ -185,12 +205,15 @@ def update_course_offering(
                 "was not found."
             )
 
-        validate_offering_references(
+        semester, batch, course, teacher = validate_offering_references(
             session,
             semester_id,
             course_id,
             teacher_id,
         )
+
+        if course.course_category == "Lab" and consecutive_slots < 2:
+            consecutive_slots = 2
 
         offering.semester_id = semester_id
         offering.course_id = course_id

@@ -21,6 +21,31 @@ from routine_entry_service import WORKING_DAYS, _timing
 logger = logging.getLogger(__name__)
 
 
+def calculate_default_sessions_and_consec(course: Course) -> Tuple[int, int]:
+    """
+    Returns (weekly_sessions, consecutive_slots) based on course credits and category.
+    - Theory: consecutive_slots = 1, weekly_sessions = round(credits)
+      (e.g., 2.0 cr = 2 classes/week, 3.0 cr = 3 classes/week)
+    - Lab: consecutive_slots = 2 (pasha pashi 2 slot on same day),
+      weekly_sessions = max(1, round(credits / 1.5))
+      (e.g., 1.0 or 1.5 cr = 1 lab session of 2 consecutive slots/week)
+    """
+    cr = float(course.credits)
+    if course.course_category == "Lab":
+        consec = 2
+        weekly = max(1, int(round(cr / 1.5)))
+    else:
+        consec = 1
+        #Theory: 3 credit -> 3 slots/week, 2 credit -> 2 slots/week
+        if cr >= 3.0:
+            weekly = 3
+        elif cr >= 2.0:
+            weekly = 2
+        else:
+            weekly = 1
+    return weekly, consec
+
+
 def ensure_semester_course_offerings(
     session, semester_id: int, department_id: int
 ) -> List[CourseOffering]:
@@ -122,8 +147,7 @@ def ensure_semester_course_offerings(
         for idx, course in enumerate(courses_to_use):
             if course.id not in refreshed_course_ids and dept_teachers:
                 teacher = dept_teachers[idx % len(dept_teachers)]
-                consec = 2 if course.course_category == "Lab" else 1
-                weekly = 2 if course.course_category == "Lab" else 3
+                weekly, consec = calculate_default_sessions_and_consec(course)
                 new_offering = CourseOffering(
                     semester_id=semester_id,
                     course_id=course.id,
@@ -135,13 +159,27 @@ def ensure_semester_course_offerings(
                 refreshed_course_ids.add(course.id)
         session.flush()
 
-    return list(
+    # Normalize existing offerings to adhere to credit & category rules
+    final_offerings = list(
         session.scalars(
             select(CourseOffering).where(
                 CourseOffering.semester_id == semester_id
             )
         ).all()
     )
+    for o in final_offerings:
+        course = session.get(Course, o.course_id)
+        if course:
+            exp_w, exp_c = calculate_default_sessions_and_consec(course)
+            if course.course_category == "Lab" and (o.consecutive_slots != 2 or o.weekly_sessions != exp_w):
+                o.consecutive_slots = 2
+                o.weekly_sessions = exp_w
+            elif course.course_category != "Lab" and (o.consecutive_slots != 1 or o.weekly_sessions != exp_w):
+                o.consecutive_slots = 1
+                o.weekly_sessions = exp_w
+    session.flush()
+
+    return final_offerings
 
 
 def auto_schedule_routine_plan(
@@ -256,7 +294,10 @@ def auto_schedule_routine_plan(
             if not course or not teacher:
                 continue
 
-            consec = o.consecutive_slots or 1
+            if course.course_category == "Lab":
+                consec = 2
+            else:
+                consec = 1
             for session_num in range(o.weekly_sessions):
                 sessions_to_schedule.append({
                     "session_id": len(sessions_to_schedule),
@@ -381,9 +422,33 @@ def auto_schedule_routine_plan(
                     if r_occupants:
                         model.Add(sum(r_occupants) <= 1)
 
-        # Soft preferences:
-        # 1. Spread sessions of the same course offering across different days
+        # Fair distribution constraints:
+        # 1. Course offerings with <= 5 weekly sessions get at most 1 session per day
         offering_ids = set(s["offering_id"] for s in sessions_to_schedule)
+        for off_id in offering_ids:
+            off_sessions = [s for s in sessions_to_schedule if s["offering_id"] == off_id]
+            if len(off_sessions) <= len(WORKING_DAYS):
+                for day in WORKING_DAYS:
+                    day_sessions = [
+                        v for (s_idx, d, _start_slot, _r), v in cand_vars.items()
+                        if sessions_to_schedule[s_idx]["offering_id"] == off_id and d == day
+                    ]
+                    if len(day_sessions) > 1:
+                        model.Add(sum(day_sessions) <= 1)
+
+        # 2. Maximum 1 Lab class per day for this batch if total labs <= len(WORKING_DAYS)
+        lab_sessions = [s for s in sessions_to_schedule if s["category"] == "Lab"]
+        if len(lab_sessions) <= len(WORKING_DAYS):
+            for day in WORKING_DAYS:
+                day_lab_vars = [
+                    v for (s_idx, d, _start_slot, _r), v in cand_vars.items()
+                    if sessions_to_schedule[s_idx]["category"] == "Lab" and d == day
+                ]
+                if len(day_lab_vars) > 1:
+                    model.Add(sum(day_lab_vars) <= 1)
+
+        # Soft preferences:
+        # Spread sessions of the same course offering across different days
         offering_day_penalties = []
         for off_id in offering_ids:
             for day in WORKING_DAYS:

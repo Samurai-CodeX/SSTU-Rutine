@@ -134,6 +134,36 @@ APP_STYLE = """
     QSpinBox::down-button:hover {
         background-color: #334155;
     }
+    QDoubleSpinBox {
+        background-color: #0f172a;
+        color: #f1f5f9;
+        border: 1px solid #334155;
+        border-radius: 8px;
+        padding: 9px 13px;
+        font-size: 13px;
+        min-height: 18px;
+        selection-background-color: #4f46e5;
+    }
+    QDoubleSpinBox:focus {
+        border: 1px solid #6366f1;
+        background-color: #0a0f1e;
+    }
+    QDoubleSpinBox:hover {
+        border: 1px solid #475569;
+    }
+    QDoubleSpinBox:focus:hover {
+        border: 1px solid #6366f1;
+    }
+    QDoubleSpinBox::up-button,
+    QDoubleSpinBox::down-button {
+        background-color: #1e293b;
+        border: none;
+        width: 22px;
+    }
+    QDoubleSpinBox::up-button:hover,
+    QDoubleSpinBox::down-button:hover {
+        background-color: #334155;
+    }
     QComboBox {
         background-color: #0f172a;
         color: #f1f5f9;
@@ -222,7 +252,7 @@ CARD_STYLE = """
         border-radius: 12px;
         margin-top: 22px;
         padding: 20px 16px 16px 16px;
-        color: #64748b;
+        color: #94a3b8;
         font-size: 11px;
         font-weight: bold;
     }
@@ -231,7 +261,7 @@ CARD_STYLE = """
         subcontrol-position: top left;
         left: 16px;
         padding: 0 8px;
-        color: #64748b;
+        color: #94a3b8;
     }
     QGroupBox QLabel {
         color: #94a3b8;
@@ -304,6 +334,54 @@ CANCEL_BUTTON_STYLE = """
     }
 """
 
+SECONDARY_BUTTON_STYLE = """
+    QPushButton {
+        background-color: #1e293b;
+        color: #e2e8f0;
+        border: 1px solid #334155;
+        border-radius: 8px;
+        padding: 10px 20px;
+        font-size: 13px;
+        min-height: 18px;
+    }
+    QPushButton:hover {
+        background-color: #273549;
+        color: #f1f5f9;
+        border-color: #475569;
+    }
+    QPushButton:pressed {
+        background-color: #334155;
+    }
+    QPushButton:disabled {
+        background-color: #131c2e;
+        color: #475569;
+        border-color: #1e293b;
+    }
+"""
+
+SUCCESS_BUTTON_STYLE = """
+    QPushButton {
+        background-color: #059669;
+        color: #ffffff;
+        font-weight: bold;
+        border: none;
+        border-radius: 8px;
+        padding: 10px 20px;
+        font-size: 13px;
+        min-height: 18px;
+    }
+    QPushButton:hover {
+        background-color: #047857;
+    }
+    QPushButton:pressed {
+        background-color: #065f46;
+    }
+    QPushButton:disabled {
+        background-color: #1e293b;
+        color: #475569;
+    }
+"""
+
 TABLE_STYLE = """
     QTableWidget {
         background-color: #1e293b;
@@ -324,21 +402,30 @@ TABLE_STYLE = """
         color: #e0e7ff;
     }
     QTableWidget::item:hover:!selected {
-        background-color: #1a2540;
+        background-color: #1e3a5f;
     }
     QHeaderView {
         background-color: #0f172a;
         border: none;
     }
     QHeaderView::section {
-        background-color: #0f172a;
+        background-color: #0c1829;
         color: #64748b;
         border: none;
-        border-bottom: 1px solid #334155;
+        border-bottom: 2px solid #334155;
         border-right: 1px solid #1e293b;
         padding: 10px 12px;
         font-weight: bold;
         font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+    }
+    QHeaderView::section:first {
+        border-top-left-radius: 10px;
+    }
+    QHeaderView::section:last {
+        border-top-right-radius: 10px;
+        border-right: none;
     }
 """
 

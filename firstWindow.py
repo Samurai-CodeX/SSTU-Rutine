@@ -87,7 +87,7 @@ class MainWindow(QWidget):
 
         tagline = QLabel("Routine Manager")
         tagline.setStyleSheet(
-            "color: #1e293b; font-size: 11px; background: transparent;"
+            "color: #64748b; font-size: 11px; background: transparent;"
             " padding: 0 0 6px 0;"
         )
         layout.addWidget(tagline)
@@ -105,7 +105,7 @@ class MainWindow(QWidget):
         # Section label
         nav_section = QLabel("NAVIGATION")
         nav_section.setStyleSheet(
-            "color: #1e293b; font-size: 10px; font-weight: bold;"
+            "color: #475569; font-size: 10px; font-weight: bold;"
             " background: transparent; padding: 0 4px 6px 4px;"
         )
         layout.addWidget(nav_section)
@@ -135,7 +135,7 @@ class MainWindow(QWidget):
         # Version badge
         version = QLabel("Phase 1  ·  v0.1")
         version.setStyleSheet(
-            "color: #1a2540; font-size: 10px; background: transparent;"
+            "color: #475569; font-size: 10px; background: transparent;"
             " padding: 4px;"
         )
         layout.addWidget(version)

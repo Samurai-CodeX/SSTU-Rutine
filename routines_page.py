@@ -11,7 +11,7 @@ from department_service import get_departments
 from semester_service import get_semesters
 from routine_entry_service import WORKING_DAYS, get_routine_entries
 from routine_plan_service import get_routine_plans, update_routine_plan, delete_routine_plan
-from styles import PRIMARY_BUTTON_STYLE, TABLE_STYLE, TITLE_STYLE
+from styles import PRIMARY_BUTTON_STYLE, SECONDARY_BUTTON_STYLE, DANGER_BUTTON_STYLE, TABLE_STYLE, TITLE_STYLE
 
 INFO_STYLE = "color: #94a3b8; font-size: 13px; background: transparent;"
 
@@ -44,11 +44,13 @@ class RoutinesPage(QWidget):
         note.setStyleSheet(INFO_STYLE)
         layout.addWidget(note)
         search_row = QHBoxLayout()
+        search_row.setSpacing(10)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search routine, department, batch or semester...")
         self.search.textChanged.connect(self.render_list)
         search_row.addWidget(self.search, 1)
-        refresh = QPushButton("Refresh")
+        refresh = QPushButton("↻ Refresh")
+        refresh.setStyleSheet(SECONDARY_BUTTON_STYLE)
         refresh.clicked.connect(self.refresh_routines)
         search_row.addWidget(refresh)
         layout.addLayout(search_row)
@@ -66,12 +68,17 @@ class RoutinesPage(QWidget):
         self.table.cellDoubleClicked.connect(lambda _r, _c: self.open_pdf("preview"))
         layout.addWidget(self.table, 1)
         buttons = QHBoxLayout()
-        self.preview_button = QPushButton("Preview")
+        buttons.setSpacing(10)
+        self.preview_button = QPushButton("👁 Preview")
         self.preview_button.setStyleSheet(PRIMARY_BUTTON_STYLE)
-        self.print_button = QPushButton("Print")
-        self.pdf_button = QPushButton("Save PDF")
-        self.edit_button = QPushButton("Edit Routine Details")
-        self.delete_button = QPushButton("Delete Routine")
+        self.print_button = QPushButton("🖨 Print")
+        self.print_button.setStyleSheet(SECONDARY_BUTTON_STYLE)
+        self.pdf_button = QPushButton("💾 Save PDF")
+        self.pdf_button.setStyleSheet(SECONDARY_BUTTON_STYLE)
+        self.edit_button = QPushButton("✏️ Edit Details")
+        self.edit_button.setStyleSheet(SECONDARY_BUTTON_STYLE)
+        self.delete_button = QPushButton("🗑 Delete")
+        self.delete_button.setStyleSheet(DANGER_BUTTON_STYLE)
         self.preview_button.clicked.connect(lambda: self.open_pdf("preview"))
         self.print_button.clicked.connect(lambda: self.open_pdf("print"))
         self.pdf_button.clicked.connect(lambda: self.open_pdf("save"))

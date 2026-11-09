@@ -103,7 +103,7 @@ class CourseDataPage(QWidget):
         )
 
         self.credits_input = QDoubleSpinBox()
-        self.credits_input.setRange(0.25, 20.00)
+        self.credits_input.setRange(0.25, 3.00)
         self.credits_input.setSingleStep(0.25)
         self.credits_input.setDecimals(2)
         self.credits_input.setValue(3.00)

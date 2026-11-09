@@ -267,7 +267,8 @@ class RoutineGrid(QWidget):
         self.summary_label = QLabel()
         self.summary_label.setWordWrap(True)
         self.summary_label.setStyleSheet(
-            "color: #94a3b8; font-size: 13px; background: transparent;"
+            "color: #64748b; font-size: 12px; background: transparent;"
+            " padding: 2px 0;"
         )
         layout.addWidget(self.summary_label)
 

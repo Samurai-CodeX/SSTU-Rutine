@@ -250,6 +250,48 @@ def migrate_courses(connection, inspector):
         )
     )
 
+
+def migrate_course_offerings(connection, inspector):
+    if "course_offerings" not in inspector.get_table_names():
+        return
+
+    # Ensure consecutive_slots and weekly_sessions match course credits and category
+    courses = connection.execute(
+        text("SELECT id, credits, course_category FROM courses")
+    ).fetchall()
+    course_map = {row[0]: (float(row[1]), row[2]) for row in courses}
+
+    offerings = connection.execute(
+        text("SELECT id, course_id, weekly_sessions, consecutive_slots FROM course_offerings")
+    ).fetchall()
+
+    for off_id, course_id, weekly, consec in offerings:
+        if course_id not in course_map:
+            continue
+        cr, cat = course_map[course_id]
+        if cat == "Lab":
+            exp_consec = 2
+            exp_weekly = max(1, int(round(cr / 1.5)))
+        else:
+            exp_consec = 1
+            # Theory: 3 credit -> 3 slots/week, 2 credit -> 2 slots/week
+            if cr >= 3.0:
+                exp_weekly = 3
+            elif cr >= 2.0:
+                exp_weekly = 2
+            else:
+                exp_weekly = 1
+
+        if consec != exp_consec or weekly != exp_weekly:
+            connection.execute(
+                text(
+                    "UPDATE course_offerings "
+                    "SET consecutive_slots = :consec, weekly_sessions = :weekly "
+                    "WHERE id = :id"
+                ),
+                {"consec": exp_consec, "weekly": exp_weekly, "id": off_id},
+            )
+
     # Auto-populate short_name for any existing courses if currently empty
     try:
         from course_service import compute_short_name
@@ -275,6 +317,7 @@ def migrate_database():
         migrate_semesters(connection, inspector)
         migrate_teachers(connection, inspector)
         migrate_courses(connection, inspector)
+        migrate_course_offerings(connection, inspector)
 
 
 def init_db():
