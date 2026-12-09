@@ -316,8 +316,9 @@ class RoutineGrid(QWidget):
 
         for row in range(len(WORKING_DAYS)):
             for column in range(len(self.slots)):
-                item = QTableWidgetItem("+ Free Slot")
+                item = QTableWidgetItem("+ Free")
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                item.setForeground(QColor("#334155"))
                 item.setData(
                     Qt.ItemDataRole.UserRole,
                     {

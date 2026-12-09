@@ -24,7 +24,9 @@ from room_service import (
 )
 from styles import (
     CARD_STYLE,
+    DANGER_BUTTON_STYLE,
     PRIMARY_BUTTON_STYLE,
+    SECONDARY_BUTTON_STYLE,
     TABLE_STYLE,
     TITLE_STYLE,
 )
@@ -150,14 +152,17 @@ class RoomDataPage(QWidget):
         layout.addWidget(self.room_table)
 
         button_layout = QHBoxLayout()
+        button_layout.setSpacing(10)
 
-        self.edit_button = QPushButton("Edit Selected")
+        self.edit_button = QPushButton("✏️ Edit Selected")
+        self.edit_button.setStyleSheet(SECONDARY_BUTTON_STYLE)
         self.edit_button.clicked.connect(
             self.edit_selected_room
         )
         button_layout.addWidget(self.edit_button)
 
-        self.delete_button = QPushButton("Delete Selected")
+        self.delete_button = QPushButton("🗑 Delete Selected")
+        self.delete_button.setStyleSheet(DANGER_BUTTON_STYLE)
         self.delete_button.clicked.connect(
             self.delete_selected_room
         )

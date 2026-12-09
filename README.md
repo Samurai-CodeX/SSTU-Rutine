@@ -1,2 +1,2 @@
-# SSTU Rutine
+# SSTU Prohor
 

@@ -1,5 +1,5 @@
 # ──────────────────────────────────────────────────────────────────────────────
-# SSTU Routine — Design System
+# SSTU Prohor — Design System
 # Dark Slate + Indigo accent  (Tailwind-inspired)
 #
 # Palette:
@@ -226,14 +226,15 @@ SIDEBAR_STYLE = """
         font-size: 13px;
     }
     QPushButton:hover {
-        background-color: #1a2540;
+        background-color: #131c2e;
         color: #e2e8f0;
     }
     QPushButton:checked {
         background-color: #1e1b4b;
-        color: #e0e7ff;
+        color: #c7d2fe;
         font-weight: bold;
         border-left: 3px solid #6366f1;
+        padding-left: 11px;
     }
 """
 

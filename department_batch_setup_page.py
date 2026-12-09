@@ -45,6 +45,7 @@ from styles import (
     CANCEL_BUTTON_STYLE,
     DANGER_BUTTON_STYLE,
     PRIMARY_BUTTON_STYLE,
+    SECONDARY_BUTTON_STYLE,
     TABLE_STYLE,
 )
 
@@ -317,7 +318,7 @@ class DepartmentBatchSetupPage(QWidget):
         btn_bar.setSpacing(10)
 
         self.btn_edit_selected = QPushButton("✏️  Edit Selected")
-        self.btn_edit_selected.setStyleSheet(CANCEL_BUTTON_STYLE)
+        self.btn_edit_selected.setStyleSheet(SECONDARY_BUTTON_STYLE)
         self.btn_edit_selected.clicked.connect(self.edit_selected_item)
         btn_bar.addWidget(self.btn_edit_selected)
 
@@ -327,7 +328,7 @@ class DepartmentBatchSetupPage(QWidget):
         btn_bar.addWidget(self.btn_delete_selected)
 
         self.btn_refresh = QPushButton("🔄  Reload")
-        self.btn_refresh.setStyleSheet(CANCEL_BUTTON_STYLE)
+        self.btn_refresh.setStyleSheet(SECONDARY_BUTTON_STYLE)
         self.btn_refresh.clicked.connect(self.load_all_data)
         btn_bar.addWidget(self.btn_refresh)
 

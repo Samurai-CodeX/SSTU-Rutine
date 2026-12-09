@@ -21,7 +21,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name='SSTU ROUTINE',
+    name='SSTU Prohor',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -40,11 +40,11 @@ coll = COLLECT(
     strip=False,
     upx=True,
     upx_exclude=[],
-    name='SSTU ROUTINE',
+    name='SSTU Prohor',
 )
 app = BUNDLE(
     coll,
-    name='SSTU ROUTINE.app',
+    name='SSTU Prohor.app',
     icon=None,
     bundle_identifier=None,
 )
