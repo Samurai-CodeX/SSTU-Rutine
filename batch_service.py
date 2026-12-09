@@ -5,6 +5,7 @@ from sqlalchemy.exc import IntegrityError
 
 from database import SessionLocal
 from models import Batch, Department
+from teacher_auth import require_admin
 
 
 def create_batch(
@@ -15,6 +16,7 @@ def create_batch(
 ) -> int:
     """Validate and save a batch, then return its ID."""
 
+    require_admin()
     clean_name = name.strip()
     current_year = date.today().year
     maximum_year = current_year + 1
@@ -94,6 +96,7 @@ def update_batch(
 ) -> None:
     """Validate and update an existing batch."""
 
+    require_admin()
     clean_name = name.strip()
     current_year = date.today().year
     maximum_year = current_year + 1
@@ -147,6 +150,7 @@ def update_batch(
 def delete_batch(batch_id: int) -> None:
     """Delete an unreferenced batch by its ID."""
 
+    require_admin()
     with SessionLocal() as session:
         batch = session.get(Batch, batch_id)
 

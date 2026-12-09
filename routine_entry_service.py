@@ -25,6 +25,7 @@ from schedule_service import (
     generate_slots,
     time_to_minutes,
 )
+from teacher_auth import require_admin
 
 
 WORKING_DAYS = [
@@ -573,6 +574,7 @@ def place_course_offering(
 ):
     """Place a new class after checking all saved routines."""
 
+    require_admin()
     return _save_class(
         plan_id=plan_id,
         semester_id=semester_id,
@@ -590,6 +592,7 @@ def replace_routine_entry(
 ):
     """Edit a class; preserve the original if validation fails."""
 
+    require_admin()
     return _save_class(
         plan_id=None,
         semester_id=None,
@@ -628,6 +631,7 @@ def get_routine_entries(
 def delete_routine_entry(entry_id):
     """Remove the full class session, including consecutive cells."""
 
+    require_admin()
     with SessionLocal() as session:
         session.execute(text("BEGIN IMMEDIATE"))
 
@@ -672,6 +676,7 @@ def delete_routine_entry(entry_id):
 
 def unschedule_slot_session(plan_id: int, day_of_week: str, slot_number: int):
     """Unschedule the class session located at (day_of_week, slot_number)."""
+    require_admin()
     with SessionLocal() as session:
         session.execute(text("BEGIN IMMEDIATE"))
 
@@ -778,6 +783,7 @@ def move_routine_session(
     target_slot: int,
 ):
     """Move or interchange a class session from source to target slot."""
+    require_admin()
     if source_day == target_day and source_slot == target_slot:
         return True
 
@@ -909,6 +915,7 @@ def swap_routine_sessions(
     slot2: int,
 ):
     """Swap / interchange two class sessions on the routine grid."""
+    require_admin()
     if day1 == day2 and slot1 == slot2:
         return True
 

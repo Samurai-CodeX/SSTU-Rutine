@@ -29,6 +29,7 @@ from overview_page import create_overview_page
 from academic_data_page import create_academic_data_page
 from generate_page import create_generate_page
 from routines_page import create_routines_page
+from teacher_auth import ROLE_ADMIN
 from teacher_auth_page import create_teacher_auth_page
 
 
@@ -71,12 +72,17 @@ class MainWindow(QWidget):
         self.pages.addWidget(self.overview_page)
         self.pages.addWidget(create_academic_data_page())
         self.pages.addWidget(create_generate_page())
-        self.pages.addWidget(create_routines_page())
+        self.routines_page = create_routines_page()
+        self.pages.addWidget(self.routines_page)
         self.pages.addWidget(self.teacher_auth_page)
 
         self.teacher_auth_page.auth_changed.connect(self.overview_page.set_teacher)
+        self.teacher_auth_page.auth_changed.connect(self.routines_page.set_account)
         if self.teacher_auth_page.current_session is not None:
             self.overview_page.set_teacher(
+                self.teacher_auth_page.current_session.teacher
+            )
+            self.routines_page.set_account(
                 self.teacher_auth_page.current_session.teacher
             )
 
@@ -228,8 +234,11 @@ class MainWindow(QWidget):
         )
         layout.addWidget(self.auth_status_label)
         self.teacher_auth_page.auth_changed.connect(self._update_auth_status)
-        if self.teacher_auth_page.current_session is not None:
-            self._update_auth_status(self.teacher_auth_page.current_session.teacher)
+        self._update_auth_status(
+            self.teacher_auth_page.current_session.teacher
+            if self.teacher_auth_page.current_session is not None
+            else None
+        )
 
         # Version badge
         self._sidebar_version = QLabel("Phase 1  ·  v0.1")
@@ -327,6 +336,18 @@ class MainWindow(QWidget):
 
         self._update_auth_status(self._current_teacher)
 
+    def _can_access_page(self, page_id: int) -> bool:
+        """Enforce role-based page access at navigation level."""
+        if page_id in (0, 4):
+            return True
+        if self._current_teacher is None or not self._current_teacher.is_active:
+            return False
+        if page_id == 3:
+            return True
+        if page_id in (1, 2):
+            return self._current_teacher.role == ROLE_ADMIN
+        return False
+
     def _update_auth_status(self, teacher) -> None:
         self._current_teacher = teacher
         if teacher is None:
@@ -344,11 +365,15 @@ class MainWindow(QWidget):
                 " border: 1px solid #1e293b; border-radius: 6px; padding: 6px 10px;"
             )
         else:
+            is_admin = teacher.role == ROLE_ADMIN
+            badge_icon = "🛡️" if is_admin else "🟢"
             self.auth_status_label.setText(
-                "🟢" if self._sidebar_collapsed else f"🟢  {teacher.teacher_code} · Signed in"
+                badge_icon
+                if self._sidebar_collapsed
+                else f"{badge_icon}  {teacher.teacher_code} · {teacher.role}"
             )
             self.auth_status_label.setToolTip(
-                f"{teacher.name} ({teacher.teacher_code}) — Signed in"
+                f"{teacher.name} ({teacher.teacher_code}) — {teacher.role}"
             )
             self.auth_status_label.setAlignment(
                 Qt.AlignmentFlag.AlignCenter
@@ -361,8 +386,22 @@ class MainWindow(QWidget):
                 " border-radius: 6px; padding: 6px 10px;"
             )
 
+        for btn, _icon, _text in self._nav_items_meta:
+            page_id = self.nav_group.id(btn)
+            allowed = self._can_access_page(page_id)
+            btn.setVisible(allowed)
+            btn.setEnabled(allowed)
+
+        if not self._can_access_page(self.pages.currentIndex()):
+            self._navigate_to(0)
+
     def _navigate_to(self, page_id: int) -> None:
         """Programmatically select a sidebar button and switch to that page."""
+        if not self._can_access_page(page_id):
+            current_btn = self.nav_group.button(self.pages.currentIndex())
+            if current_btn is not None:
+                current_btn.setChecked(True)
+            return
         btn = self.nav_group.button(page_id)
         if btn is not None:
             btn.setChecked(True)
@@ -370,6 +409,11 @@ class MainWindow(QWidget):
 
     def _switch_page(self, page_id: int) -> None:
         """Switch stacked page with a smooth fade-in animation."""
+        if not self._can_access_page(page_id):
+            current_btn = self.nav_group.button(self.pages.currentIndex())
+            if current_btn is not None:
+                current_btn.setChecked(True)
+            return
         if self.pages.currentIndex() == page_id:
             return
 

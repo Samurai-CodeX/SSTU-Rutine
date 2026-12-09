@@ -3,11 +3,13 @@ from sqlalchemy.exc import IntegrityError
 
 from database import SessionLocal
 from models import Department
+from teacher_auth import require_admin
 
 
 def create_department(name: str, code: str) -> int:
     """Validate and save a department, then return its generated ID."""
 
+    require_admin()
     clean_name = name.strip()
     clean_code = code.strip().upper()
 
@@ -54,6 +56,7 @@ def update_department(
 ) -> None:
     """Update an existing department."""
 
+    require_admin()
     clean_name = name.strip()
     clean_code = code.strip().upper()
 
@@ -87,6 +90,7 @@ def update_department(
 def delete_department(department_id: int) -> None:
     """Remove a department using its ID."""
 
+    require_admin()
     with SessionLocal() as session:
         department = session.get(Department, department_id)
 

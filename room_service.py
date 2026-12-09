@@ -3,6 +3,7 @@ from sqlalchemy.exc import IntegrityError
 
 from database import SessionLocal
 from models import Department, Room
+from teacher_auth import require_admin
 
 
 ROOM_TYPES = {
@@ -69,6 +70,7 @@ def create_room(
     room_name: str,
     room_type: str,
 ) -> int:
+    require_admin()
     (
         clean_building_name,
         clean_room_name,
@@ -128,6 +130,7 @@ def update_room(
     room_name: str,
     room_type: str,
 ) -> None:
+    require_admin()
     (
         clean_building_name,
         clean_room_name,
@@ -170,6 +173,7 @@ def update_room(
 def delete_room(
     room_id: int,
 ) -> None:
+    require_admin()
     with SessionLocal() as session:
         room = session.get(Room, room_id)
 

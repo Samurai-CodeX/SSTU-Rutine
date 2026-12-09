@@ -50,6 +50,7 @@ from styles import (
     SECONDARY_BUTTON_STYLE,
     TITLE_STYLE,
 )
+from teacher_auth import ROLE_ADMIN
 from teacher_service import get_teachers
 
 
@@ -763,6 +764,7 @@ class OverviewPage(QWidget):
 
         tiles_grid = QGridLayout()
         tiles_grid.setSpacing(10)
+        self._action_tiles: list[tuple[QPushButton, int]] = []
 
         action_specs = [
             ("🗓️", "Routine Generator", "Auto-schedule & drag-drop", "#6366f1", "#1e1b4b", 2),
@@ -836,6 +838,7 @@ class OverviewPage(QWidget):
 
             tile.clicked.connect(lambda _=False, p=page_idx: self._go_to(p))
             tiles_grid.addWidget(tile, idx_tile // 2, idx_tile % 2)
+            self._action_tiles.append((tile, page_idx))
 
         a_layout.addLayout(tiles_grid, 1)
         lower.addWidget(actions_card, 3)
@@ -874,6 +877,11 @@ class OverviewPage(QWidget):
         self.dash_meta_lbl.setText("  ·  ".join(meta_parts))
 
         self.refresh_dashboard_data()
+        is_admin = teacher.role == ROLE_ADMIN
+        for tile, page_idx in self._action_tiles:
+            allowed = True if page_idx in (3, 4) else is_admin
+            tile.setVisible(allowed)
+            tile.setEnabled(allowed)
         self.stack.setCurrentIndex(1)
 
     def refresh_dashboard_data(self) -> None:
@@ -894,15 +902,13 @@ class OverviewPage(QWidget):
         self.stat_labels["courses"].setText(str(len(courses)))
         self.stat_labels["routines"].setText(str(len(plans)))
 
-        # Match logged-in teacher account with academic Teacher record by code or email
-        matched = next(
-            (
-                t
-                for t in teachers
-                if t.code.upper() == self.current_teacher.teacher_code.upper()
-                or (t.email and t.email.lower() == self.current_teacher.email.lower())
-            ),
-            None,
+        # Match logged-in account to its academic Teacher record via stable teacher_id.
+        # Unmatched or ambiguous accounts keep teacher_id=None and are never guessed.
+        linked_teacher_id = getattr(self.current_teacher, "teacher_id", None)
+        matched = (
+            next((t for t in teachers if t.id == linked_teacher_id), None)
+            if linked_teacher_id is not None
+            else None
         )
 
         if matched is None:

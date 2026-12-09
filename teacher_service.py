@@ -3,6 +3,7 @@ from sqlalchemy.exc import IntegrityError
 
 from database import SessionLocal
 from models import Department, Teacher
+from teacher_auth import require_admin
 
 
 def clean_teacher_values(
@@ -68,6 +69,7 @@ def create_teacher(
 ) -> int:
     """Validate and save a Teacher."""
 
+    require_admin()
     (
         clean_name,
         clean_code,
@@ -149,6 +151,7 @@ def update_teacher(
 ) -> None:
     """Validate and update a Teacher."""
 
+    require_admin()
     (
         clean_name,
         clean_code,
@@ -212,6 +215,7 @@ def delete_teacher(
 ) -> None:
     """Delete an unreferenced Teacher."""
 
+    require_admin()
     with SessionLocal() as session:
         teacher = session.get(
             Teacher,

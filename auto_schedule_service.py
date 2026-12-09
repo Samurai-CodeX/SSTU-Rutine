@@ -17,6 +17,7 @@ from models import (
     Teacher,
 )
 from routine_entry_service import WORKING_DAYS, _timing
+from teacher_auth import require_admin
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,7 @@ def ensure_semester_course_offerings(
        If so, copy those course offerings to this semester.
     2. Otherwise, check courses in this department and automatically create offerings for them.
     """
+    require_admin()
     current_offerings = list(
         session.scalars(
             select(CourseOffering).where(
@@ -199,6 +201,7 @@ def auto_schedule_routine_plan(
     - Consecutive slot sessions stay together without crossing lunch break.
     - Fair distribution across working days.
     """
+    require_admin()
     with SessionLocal() as session:
         plan = session.get(RoutinePlan, plan_id)
         if plan is None:

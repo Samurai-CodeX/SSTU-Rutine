@@ -3,6 +3,7 @@ from datetime import time
 
 from database import SessionLocal
 from models import ScheduleSettings
+from teacher_auth import require_admin
 
 
 DEFAULT_DAY_START = time(9, 0)
@@ -200,6 +201,7 @@ def save_schedule_settings(
 ) -> int:
     """Validate and save the global schedule settings."""
 
+    require_admin()
     generate_slots(
         day_start,
         day_end,

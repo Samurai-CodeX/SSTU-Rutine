@@ -12,6 +12,12 @@ from semester_service import get_semesters
 from routine_entry_service import WORKING_DAYS, get_routine_entries
 from routine_plan_service import get_routine_plans, update_routine_plan, delete_routine_plan
 from styles import PRIMARY_BUTTON_STYLE, SECONDARY_BUTTON_STYLE, DANGER_BUTTON_STYLE, TABLE_STYLE, TITLE_STYLE
+from teacher_auth import (
+    ROLE_ADMIN,
+    get_active_account,
+    require_admin,
+    require_teacher_timetable_access,
+)
 
 INFO_STYLE = "color: #94a3b8; font-size: 13px; background: transparent;"
 
@@ -30,29 +36,30 @@ class RoutinesPage(QWidget):
         self.departments = {}
         self.batches = {}
         self.semesters = {}
+        self._current_account = get_active_account()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(30, 30, 30, 30)
         layout.setSpacing(15)
-        title = QLabel("Saved Routines")
-        title.setStyleSheet(TITLE_STYLE)
-        layout.addWidget(title)
-        note = QLabel(
+        self.title_label = QLabel("Saved Routines")
+        self.title_label.setStyleSheet(TITLE_STYLE)
+        layout.addWidget(self.title_label)
+        self.note_label = QLabel(
             "Select a routine to preview, print or save a PDF. "
             "To change its classes, open the same routine from Generate."
         )
-        note.setWordWrap(True)
-        note.setStyleSheet(INFO_STYLE)
-        layout.addWidget(note)
+        self.note_label.setWordWrap(True)
+        self.note_label.setStyleSheet(INFO_STYLE)
+        layout.addWidget(self.note_label)
         search_row = QHBoxLayout()
         search_row.setSpacing(10)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search routine, department, batch or semester...")
         self.search.textChanged.connect(self.render_list)
         search_row.addWidget(self.search, 1)
-        refresh = QPushButton("↻ Refresh")
-        refresh.setStyleSheet(SECONDARY_BUTTON_STYLE)
-        refresh.clicked.connect(self.refresh_routines)
-        search_row.addWidget(refresh)
+        self.refresh_button = QPushButton("↻ Refresh")
+        self.refresh_button.setStyleSheet(SECONDARY_BUTTON_STYLE)
+        self.refresh_button.clicked.connect(self.refresh_routines)
+        search_row.addWidget(self.refresh_button)
         layout.addLayout(search_row)
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels([
@@ -94,7 +101,41 @@ class RoutinesPage(QWidget):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setStyleSheet(INFO_STYLE)
         layout.addWidget(self.status)
-        self.refresh_routines()
+        self.set_account(self._current_account)
+
+    def set_account(self, account) -> None:
+        self._current_account = account
+        is_admin = account is not None and account.role == ROLE_ADMIN
+        self.search.setVisible(is_admin)
+        self.refresh_button.setVisible(is_admin)
+        self.table.setVisible(is_admin)
+        self.edit_button.setVisible(is_admin)
+        self.delete_button.setVisible(is_admin)
+
+        if is_admin:
+            self.title_label.setText("Saved Routines")
+            self.note_label.setText(
+                "Select a routine to preview, print or save a PDF. "
+                "To change its classes, open the same routine from Generate."
+            )
+            self.preview_button.setText("👁 Preview")
+            self.refresh_routines()
+        elif account is not None:
+            self.title_label.setText("My Timetable Export")
+            if account.teacher_id is not None:
+                self.note_label.setText(
+                    f"Export your personal weekly timetable for {account.name} ({account.teacher_code})."
+                )
+            else:
+                self.note_label.setText(
+                    "Your account is not linked to an academic teacher profile yet."
+                )
+            self.preview_button.setText("👁 Preview My Timetable")
+            self.update_actions()
+        else:
+            self.title_label.setText("Saved Routines")
+            self.note_label.setText("Sign in to export your timetable.")
+            self.update_actions()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -106,6 +147,11 @@ class RoutinesPage(QWidget):
         return item.data(Qt.ItemDataRole.UserRole) if item else None
 
     def refresh_routines(self):
+        acc = self._current_account
+        if acc is None or acc.role != ROLE_ADMIN:
+            self.plans = {}
+            self.render_list()
+            return True
         try:
             departments = {item.id: item for item in get_departments()}
             batches = {item.id: item for item in get_batches()}
@@ -152,6 +198,16 @@ class RoutinesPage(QWidget):
         self.update_actions()
 
     def update_actions(self):
+        acc = self._current_account
+        is_admin = acc is not None and acc.role == ROLE_ADMIN
+        if not is_admin:
+            can_teacher_export = acc is not None and acc.teacher_id is not None
+            for button in (self.preview_button, self.print_button, self.pdf_button):
+                button.setEnabled(can_teacher_export)
+            self.edit_button.setEnabled(False)
+            self.delete_button.setEnabled(False)
+            return
+
         plan = self.plans.get(self.selected_id())
         can_export = plan is not None and plan.semester_id is not None
         for button in (self.preview_button, self.print_button, self.pdf_button):
@@ -177,12 +233,24 @@ class RoutinesPage(QWidget):
         return plan
 
     def open_pdf(self, action):
-        plan = self.current_plan()
-        if plan is None:
-            return
+        acc = self._current_account
+        is_admin = acc is not None and acc.role == ROLE_ADMIN
         dialog = None
         try:
-            snapshot = routine_pdf_snapshot(plan.id)
+            if is_admin:
+                plan = self.current_plan()
+                if plan is None:
+                    return
+                snapshot = routine_pdf_snapshot(plan.id)
+            else:
+                if acc is None or acc.teacher_id is None:
+                    QMessageBox.warning(
+                        self,
+                        "Timetable Unavailable",
+                        "Sign in with a linked teacher account to export your timetable.",
+                    )
+                    return
+                snapshot = teacher_pdf_snapshot(acc.teacher_id)
             pdf_bytes = build_routine_pdf(snapshot)
             dialog = RoutinePdfPreview(pdf_bytes, snapshot["name"], self)
             if action == "save":
@@ -285,6 +353,7 @@ def create_routines_page() -> QWidget:
 
 def routine_pdf_snapshot(plan_id):
     """Read a consistent snapshot without changing routine data or status."""
+    require_admin()
     from sqlalchemy import select, text
     from database import SessionLocal
     from models import (
@@ -354,6 +423,73 @@ def routine_pdf_snapshot(plan_id):
             "semester": semester_name(semester),
             "academic_session": plan.academic_session,
             "status": plan.status,
+            "slots": list(slots),
+            "short_break": short_break,
+            "lunch_start": lunch_start,
+            "lunch_end": lunch_end,
+            "cells": cells,
+            "legend": sorted(legend.values(), key=lambda row: (row[0], row[3])),
+            "unassigned": unassigned,
+        }
+
+
+def teacher_pdf_snapshot(teacher_id: int):
+    """Read a teacher's own weekly timetable snapshot for PDF export."""
+    require_teacher_timetable_access(teacher_id)
+    from sqlalchemy import select, text
+    from database import SessionLocal
+    from models import (
+        Course, CourseOffering, Department, Room,
+        RoutineEntry, Teacher,
+    )
+    from routine_entry_service import _timing
+    from course_service import get_course_short_name
+
+    with SessionLocal() as session:
+        session.execute(text("BEGIN"))
+        teacher = session.get(Teacher, teacher_id)
+        if teacher is None:
+            raise ValueError(f"Teacher ID {teacher_id} was not found.")
+        department = session.get(Department, teacher.department_id)
+        slots, short_break, lunch_start, lunch_end = _timing(session)
+        entries = session.scalars(
+            select(RoutineEntry).where(RoutineEntry.teacher_id == teacher_id)
+        ).all()
+
+        cells = {}
+        legend = {}
+        unassigned = 0
+        for entry in entries:
+            if entry.day_of_week not in WORKING_DAYS:
+                continue
+            offering = session.get(CourseOffering, entry.course_offering_id)
+            course = session.get(Course, offering.course_id) if offering else None
+            room = session.get(Room, entry.room_id) if entry.room_id else None
+            if course is None:
+                continue
+            code = course.full_code or course.display_code
+            short_name = get_course_short_name(course, course.title)
+            room_text = f"{room.building_name} / {room.room_name}" if room else "Room not assigned"
+            unassigned += room is None
+            key = (entry.day_of_week, entry.slot_number)
+            cells[key] = {
+                "code": code,
+                "short_name": short_name,
+                "teacher": teacher.code,
+                "room": room_text,
+            }
+            legend[(course.id, teacher.id)] = (
+                course.full_code, course.display_code, course.title,
+                teacher.code, teacher.name, short_name,
+            )
+
+        return {
+            "name": f"{teacher.name} ({teacher.code}) — Timetable",
+            "department": f"{department.code} - {department.name}" if department else "All Departments",
+            "batch": teacher.designation or "Faculty",
+            "semester": "Weekly Personal Timetable",
+            "academic_session": "Current",
+            "status": "Active",
             "slots": list(slots),
             "short_break": short_break,
             "lunch_start": lunch_start,

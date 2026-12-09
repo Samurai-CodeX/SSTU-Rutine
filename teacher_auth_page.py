@@ -32,9 +32,11 @@ from styles import (
 from teacher_auth import (
     AuthError,
     AuthSession,
+    ROLE_ADMIN,
     RegistrationError,
     TeacherAccount,
     TeacherAuthManager,
+    set_active_account,
 )
 
 DEMO_TEACHER = {
@@ -236,11 +238,14 @@ class TeacherAuthPage(QWidget):
 
         self.btn_tab_login = QPushButton("🔑  Login")
         self.btn_tab_register = QPushButton("📝  Registration")
+        self.btn_tab_first_admin = QPushButton("🛡️  First Admin")
         self.btn_tab_login.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_tab_register.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_tab_first_admin.setCursor(Qt.CursorShape.PointingHandCursor)
 
         pill_row.addWidget(self.btn_tab_login, 1)
         pill_row.addWidget(self.btn_tab_register, 1)
+        pill_row.addWidget(self.btn_tab_first_admin, 1)
         card_layout.addWidget(track)
 
         # Inline feedback banner
@@ -253,10 +258,13 @@ class TeacherAuthPage(QWidget):
         self.form_stack = QStackedWidget()
         self.form_stack.addWidget(self._build_login_form())
         self.form_stack.addWidget(self._build_register_form())
+        self.form_stack.addWidget(self._build_first_admin_form())
         card_layout.addWidget(self.form_stack)
 
         self.btn_tab_login.clicked.connect(lambda: self._switch_auth_tab(0))
         self.btn_tab_register.clicked.connect(lambda: self._switch_auth_tab(1))
+        self.btn_tab_first_admin.clicked.connect(lambda: self._switch_auth_tab(2))
+        self._refresh_first_admin_visibility()
         self._apply_tab_styles(0)
 
         center_row.addWidget(self.auth_card)
@@ -351,13 +359,73 @@ class TeacherAuthPage(QWidget):
 
         return widget
 
+    def _build_first_admin_form(self) -> QWidget:
+        widget = QWidget()
+        widget.setStyleSheet("background: transparent;")
+        layout = QVBoxLayout(widget)
+        layout.setContentsMargins(0, 6, 0, 0)
+        layout.setSpacing(12)
+
+        notice = QLabel(
+            "One-time setup: No administrator exists yet. Create the first Admin account."
+        )
+        notice.setWordWrap(True)
+        notice.setStyleSheet(
+            "color: #a5b4fc; font-size: 11px; background: #1e1b4b;"
+            " border: 1px solid #4338ca; border-radius: 8px; padding: 8px 12px;"
+        )
+        layout.addWidget(notice)
+
+        form = QFormLayout()
+        form.setSpacing(10)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+
+        self.admin_code = QLineEdit()
+        self.admin_code.setPlaceholderText("Example: ADMIN")
+        self.admin_code.setMaxLength(20)
+        form.addRow(_field_label("Admin Code:"), self.admin_code)
+
+        self.admin_name = QLineEdit()
+        self.admin_name.setPlaceholderText("Full Name")
+        form.addRow(_field_label("Full Name:"), self.admin_name)
+
+        self.admin_email = QLineEdit()
+        self.admin_email.setPlaceholderText("admin@sstu.ac.bd")
+        form.addRow(_field_label("Email:"), self.admin_email)
+
+        pw_widget, self.admin_password = _password_row("Min 8 chars, letters + digits")
+        form.addRow(_field_label("Password:"), pw_widget)
+
+        cpw_widget, self.admin_confirm_password = _password_row("Re-enter password")
+        form.addRow(_field_label("Confirm:"), cpw_widget)
+
+        layout.addLayout(form)
+
+        self.setup_admin_btn = QPushButton("Create First Admin Account")
+        self.setup_admin_btn.setStyleSheet(PRIMARY_BUTTON_STYLE)
+        self.setup_admin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setup_admin_btn.clicked.connect(self._handle_setup_first_admin)
+        self.admin_confirm_password.returnPressed.connect(self._handle_setup_first_admin)
+        layout.addWidget(self.setup_admin_btn)
+
+        return widget
+
+    def _refresh_first_admin_visibility(self) -> None:
+        show_setup = not self.auth.has_admin()
+        self.btn_tab_first_admin.setVisible(show_setup)
+        if not show_setup and self.form_stack.currentIndex() == 2:
+            self._switch_auth_tab(0)
+
     def _apply_tab_styles(self, index: int) -> None:
-        if index == 0:
-            self.btn_tab_login.setStyleSheet(MODE_PILL_ACTIVE)
-            self.btn_tab_register.setStyleSheet(MODE_PILL_INACTIVE)
-        else:
-            self.btn_tab_login.setStyleSheet(MODE_PILL_INACTIVE)
-            self.btn_tab_register.setStyleSheet(MODE_PILL_ACTIVE)
+        self.btn_tab_login.setStyleSheet(
+            MODE_PILL_ACTIVE if index == 0 else MODE_PILL_INACTIVE
+        )
+        self.btn_tab_register.setStyleSheet(
+            MODE_PILL_ACTIVE if index == 1 else MODE_PILL_INACTIVE
+        )
+        self.btn_tab_first_admin.setStyleSheet(
+            MODE_PILL_ACTIVE if index == 2 else MODE_PILL_INACTIVE
+        )
 
     def _switch_auth_tab(self, index: int) -> None:
         self.auth_banner.hide()
@@ -700,6 +768,38 @@ class TeacherAuthPage(QWidget):
         self.auth_banner.hide()
         self._set_active_session(session)
 
+    def _handle_setup_first_admin(self) -> None:
+        password = self.admin_password.text()
+        confirm = self.admin_confirm_password.text()
+        if password != confirm:
+            self._show_auth_banner("Passwords do not match.", is_error=True)
+            return
+
+        try:
+            self.auth.setup_first_admin(
+                teacher_code=self.admin_code.text(),
+                name=self.admin_name.text(),
+                email=self.admin_email.text(),
+                password=password,
+            )
+            session = self.auth.login(self.admin_email.text(), password)
+        except AuthError as err:
+            self._show_auth_banner(str(err), is_error=True)
+            self._refresh_first_admin_visibility()
+            return
+
+        for field in (
+            self.admin_code,
+            self.admin_name,
+            self.admin_email,
+            self.admin_password,
+            self.admin_confirm_password,
+        ):
+            field.clear()
+        self.auth_banner.hide()
+        self._refresh_first_admin_visibility()
+        self._set_active_session(session)
+
     def _populate_profile_fields(self) -> None:
         if self.current_session is None:
             return
@@ -744,8 +844,10 @@ class TeacherAuthPage(QWidget):
         if self.current_session is not None:
             self.auth.logout(self.current_session.token)
         self.current_session = None
+        set_active_account(None)
         self.pw_banner.hide()
         self.profile_banner.hide()
+        self._refresh_first_admin_visibility()
         self.view_stack.setCurrentIndex(0)
         self._switch_auth_tab(0)
         self.auth_changed.emit(None)
@@ -787,11 +889,13 @@ class TeacherAuthPage(QWidget):
     def _set_active_session(self, session: AuthSession) -> None:
         self.current_session = session
         teacher: TeacherAccount = session.teacher
+        set_active_account(teacher)
+        self._refresh_first_admin_visibility()
 
         self.avatar_badge.setText(teacher.teacher_code[:3])
         self.profile_name_lbl.setText(teacher.name)
 
-        meta_parts = [f"Code: {teacher.teacher_code}"]
+        meta_parts = [f"Role: {teacher.role}", f"Code: {teacher.teacher_code}"]
         if teacher.department_code:
             meta_parts.append(f"Dept: {teacher.department_code}")
         if teacher.designation:
@@ -799,9 +903,16 @@ class TeacherAuthPage(QWidget):
         self.profile_meta_lbl.setText("  ·  ".join(meta_parts))
         self.profile_email_lbl.setText(teacher.email)
 
+        link_status = (
+            f"Teacher ID #{teacher.teacher_id}"
+            if teacher.teacher_id is not None
+            else "Unlinked (no unique academic match)"
+        )
         masked_token = f"{session.token[:8]}••••{session.token[-4:]}"
         self.sess_details_lbl.setText(
+            f"Role: {teacher.role}\n"
             f"Token: {masked_token}\n"
+            f"Academic Link: {link_status}\n"
             f"Created: {session.created_at[:19].replace('T', ' ')} UTC\n"
             f"Expires: {session.expires_at[:19].replace('T', ' ')} UTC\n"
             f"Registered: {teacher.created_at[:10]}"

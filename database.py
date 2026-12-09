@@ -309,6 +309,16 @@ def migrate_course_offerings(connection, inspector):
         pass
 
 
+def migrate_teacher_accounts_table(connection, inspector):
+    if "teacher_accounts" not in inspector.get_table_names():
+        return
+
+    from teacher_auth import TeacherAuthManager
+
+    raw_conn = connection.connection
+    TeacherAuthManager._migrate_teacher_accounts(raw_conn)
+
+
 def migrate_database():
     with engine.begin() as connection:
         inspector = inspect(connection)
@@ -318,6 +328,7 @@ def migrate_database():
         migrate_teachers(connection, inspector)
         migrate_courses(connection, inspector)
         migrate_course_offerings(connection, inspector)
+        migrate_teacher_accounts_table(connection, inspector)
 
 
 def init_db():

@@ -3,6 +3,7 @@ from sqlalchemy.exc import IntegrityError
 
 from database import SessionLocal
 from models import Batch, Semester
+from teacher_auth import require_admin
 
 
 YEAR_NAMES = {
@@ -69,6 +70,7 @@ def create_semester(
 ) -> int:
     """Validate and save a semester, then return its ID."""
 
+    require_admin()
     flat_number, full_name = build_semester_values(
         year_number,
         semester_in_year,
@@ -131,6 +133,7 @@ def update_semester(
 ) -> None:
     """Validate and update an existing semester."""
 
+    require_admin()
     flat_number, full_name = build_semester_values(
         year_number,
         semester_in_year,
@@ -179,6 +182,7 @@ def delete_semester(
 ) -> None:
     """Delete an unreferenced semester."""
 
+    require_admin()
     with SessionLocal() as session:
         semester = session.get(
             Semester,

@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 
 from database import SessionLocal
 from models import Batch, RoutineEntry, RoutinePlan, Semester
+from teacher_auth import require_admin
 
 
 SESSION_PATTERN = re.compile(r"^(\d{4})-(\d{4})$")
@@ -64,6 +65,7 @@ def create_routine_plan(
     academic_session,
     semester_id,
 ):
+    require_admin()
     name, academic_session = clean_plan_values(
         name,
         academic_session,
@@ -115,6 +117,7 @@ def get_routine_plans():
 def bind_routine_plan(plan_id, semester_id):
     """Assign a fixed Semester to an old empty Draft routine."""
 
+    require_admin()
     with SessionLocal() as session:
         session.execute(text("BEGIN IMMEDIATE"))
 
@@ -163,6 +166,7 @@ def update_routine_plan(
     academic_session,
     semester_id=None,
 ):
+    require_admin()
     name, academic_session = clean_plan_values(
         name,
         academic_session,
@@ -206,6 +210,7 @@ def update_routine_plan(
 
 
 def delete_routine_plan(plan_id):
+    require_admin()
     with SessionLocal() as session:
         try:
             session.execute(text("BEGIN IMMEDIATE"))

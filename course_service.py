@@ -5,6 +5,7 @@ from sqlalchemy.exc import IntegrityError
 
 from database import SessionLocal
 from models import Course, Department
+from teacher_auth import require_admin
 
 
 COURSE_TYPES = {
@@ -190,6 +191,7 @@ def create_course(
 ) -> int:
     """Validate and save a Course."""
 
+    require_admin()
     (
         clean_full_code,
         clean_display_code,
@@ -275,6 +277,7 @@ def update_course(
 ) -> None:
     """Validate and update a Course."""
 
+    require_admin()
     (
         clean_full_code,
         clean_display_code,
@@ -342,6 +345,7 @@ def delete_course(
 ) -> None:
     """Delete an unreferenced Course."""
 
+    require_admin()
     with SessionLocal() as session:
         course = session.get(
             Course,

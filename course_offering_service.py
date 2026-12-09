@@ -9,6 +9,7 @@ from models import (
     Semester,
     Teacher,
 )
+from teacher_auth import require_admin
 
 
 def calculate_offering_defaults(credits: float, category: str) -> tuple[int, int]:
@@ -121,6 +122,7 @@ def create_course_offering(
 ) -> int:
     """Validate and create a Course Offering."""
 
+    require_admin()
     validate_session_requirements(
         weekly_sessions,
         consecutive_slots,
@@ -188,6 +190,7 @@ def update_course_offering(
 ) -> None:
     """Validate and update a Course Offering."""
 
+    require_admin()
     validate_session_requirements(
         weekly_sessions,
         consecutive_slots,
@@ -239,6 +242,7 @@ def delete_course_offering(
 ) -> None:
     """Delete an unreferenced Course Offering."""
 
+    require_admin()
     with SessionLocal() as session:
         offering = session.get(
             CourseOffering,

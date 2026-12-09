@@ -34,12 +34,21 @@ class ValidationError(AuthError):
     """Raised when registration or login input fails validation."""
 
 
+ROLE_TEACHER = "Teacher"
+ROLE_ADMIN = "Admin"
+VALID_ROLES = frozenset({ROLE_TEACHER, ROLE_ADMIN})
+
+
 class RegistrationError(AuthError):
     """Raised when a teacher account cannot be registered (e.g., duplicate)."""
 
 
 class AuthenticationError(AuthError):
     """Raised when login credentials or password verification fail."""
+
+
+class AuthorizationError(AuthError, PermissionError):
+    """Raised when the current user lacks permission for an operation."""
 
 
 @dataclass(frozen=True)
@@ -55,6 +64,8 @@ class TeacherAccount:
     is_active: bool
     created_at: str
     last_login_at: Optional[str]
+    teacher_id: Optional[int] = None
+    role: str = ROLE_TEACHER
 
 
 @dataclass(frozen=True)
@@ -173,7 +184,9 @@ class TeacherAuthManager:
                         password_hash TEXT NOT NULL,
                         is_active INTEGER NOT NULL DEFAULT 1,
                         created_at TEXT NOT NULL,
-                        last_login_at TEXT
+                        last_login_at TEXT,
+                        teacher_id INTEGER,
+                        role TEXT NOT NULL DEFAULT 'Teacher'
                     )
                     """
                 )
@@ -189,9 +202,110 @@ class TeacherAuthManager:
                     )
                     """
                 )
+                self._migrate_teacher_accounts(conn)
         finally:
             if self._memory_conn is None:
                 conn.close()
+
+    @staticmethod
+    def _teachers_table_exists(conn: sqlite3.Connection) -> bool:
+        row = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'teachers'"
+        ).fetchone()
+        return row is not None
+
+    @classmethod
+    def _find_unambiguous_teacher_id(
+        cls,
+        conn: sqlite3.Connection,
+        teacher_code: str,
+        email: str,
+        already_claimed_ids: set[int],
+    ) -> Optional[int]:
+        """Return a unique academic teacher ID only if code/email match unambiguously."""
+        if not cls._teachers_table_exists(conn):
+            return None
+
+        rows = conn.execute("SELECT id, code, email FROM teachers").fetchall()
+        norm_code = teacher_code.strip().upper()
+        norm_email = email.strip().lower()
+
+        code_matches = [
+            r[0]
+            for r in rows
+            if r[1] and r[1].strip().upper() == norm_code
+        ]
+        email_matches = [
+            r[0]
+            for r in rows
+            if norm_email and r[2] and r[2].strip().lower() == norm_email
+        ]
+
+        # Any multiple match on either key is ambiguous.
+        if len(code_matches) > 1 or len(email_matches) > 1:
+            return None
+
+        if len(code_matches) == 1 and len(email_matches) == 1:
+            if code_matches[0] != email_matches[0]:
+                return None  # Conflicting code vs email targets
+            candidate = code_matches[0]
+        elif len(code_matches) == 1:
+            candidate = code_matches[0]
+        elif len(email_matches) == 1:
+            candidate = email_matches[0]
+        else:
+            return None
+
+        if candidate in already_claimed_ids:
+            return None
+        return candidate
+
+    @classmethod
+    def _migrate_teacher_accounts(cls, conn: sqlite3.Connection) -> None:
+        """Add nullable teacher_id column if missing and backfill unique matches."""
+        cols = {
+            row[1]
+            for row in conn.execute("PRAGMA table_info(teacher_accounts)").fetchall()
+        }
+        if "teacher_id" not in cols:
+            conn.execute(
+                "ALTER TABLE teacher_accounts ADD COLUMN teacher_id INTEGER"
+            )
+        if "role" not in cols:
+            conn.execute(
+                "ALTER TABLE teacher_accounts ADD COLUMN role TEXT NOT NULL DEFAULT 'Teacher'"
+            )
+
+        if not cls._teachers_table_exists(conn):
+            return
+
+        claimed_rows = conn.execute(
+            "SELECT teacher_id FROM teacher_accounts WHERE teacher_id IS NOT NULL"
+        ).fetchall()
+        claimed_ids = {r[0] for r in claimed_rows}
+
+        unlinked = conn.execute(
+            "SELECT id, teacher_code, email FROM teacher_accounts WHERE teacher_id IS NULL"
+        ).fetchall()
+
+        # Compute candidates first so two accounts targeting the same teacher are both left unlinked.
+        candidates: list[tuple[int, Optional[int]]] = []
+        target_counts: dict[int, int] = {}
+        for acc_id, acc_code, acc_email in unlinked:
+            cand = cls._find_unambiguous_teacher_id(
+                conn, acc_code, acc_email, claimed_ids
+            )
+            candidates.append((acc_id, cand))
+            if cand is not None:
+                target_counts[cand] = target_counts.get(cand, 0) + 1
+
+        for acc_id, cand in candidates:
+            if cand is not None and target_counts.get(cand, 0) == 1:
+                conn.execute(
+                    "UPDATE teacher_accounts SET teacher_id = ? WHERE id = ?",
+                    (cand, acc_id),
+                )
+                claimed_ids.add(cand)
 
     @staticmethod
     def _row_to_account(row: sqlite3.Row) -> TeacherAccount:
@@ -205,9 +319,11 @@ class TeacherAuthManager:
             is_active=bool(row["is_active"]),
             created_at=row["created_at"],
             last_login_at=row["last_login_at"],
+            teacher_id=row["teacher_id"] if "teacher_id" in row.keys() else None,
+            role=row["role"] if "role" in row.keys() and row["role"] in VALID_ROLES else ROLE_TEACHER,
         )
 
-    def register(
+    def _create_account(
         self,
         teacher_code: str,
         name: str,
@@ -215,8 +331,11 @@ class TeacherAuthManager:
         password: str,
         department_code: str = "",
         designation: str = "",
+        teacher_id: Optional[int] = None,
+        role: str = ROLE_TEACHER,
     ) -> TeacherAccount:
-        """Register a new teacher account and return the created TeacherAccount."""
+        if role not in VALID_ROLES:
+            raise ValidationError(f"Invalid role: {role}")
         clean_code = validate_teacher_code(teacher_code)
         clean_name = name.strip()
         if not clean_name:
@@ -231,14 +350,26 @@ class TeacherAuthManager:
 
         conn = self._connect()
         try:
+            resolved_teacher_id = teacher_id
+            if resolved_teacher_id is None:
+                claimed_ids = {
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT teacher_id FROM teacher_accounts WHERE teacher_id IS NOT NULL"
+                    ).fetchall()
+                }
+                resolved_teacher_id = self._find_unambiguous_teacher_id(
+                    conn, clean_code, clean_email, claimed_ids
+                )
+
             with conn:
                 cursor = conn.execute(
                     """
                     INSERT INTO teacher_accounts (
                         teacher_code, name, email, department_code,
-                        designation, password_hash, is_active, created_at
+                        designation, password_hash, is_active, created_at, teacher_id, role
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
                     """,
                     (
                         clean_code,
@@ -248,6 +379,8 @@ class TeacherAuthManager:
                         clean_desig,
                         pw_hash,
                         now_iso,
+                        resolved_teacher_id,
+                        role,
                     ),
                 )
                 account_id = cursor.lastrowid
@@ -263,6 +396,65 @@ class TeacherAuthManager:
         finally:
             if self._memory_conn is None:
                 conn.close()
+
+    def register(
+        self,
+        teacher_code: str,
+        name: str,
+        email: str,
+        password: str,
+        department_code: str = "",
+        designation: str = "",
+        teacher_id: Optional[int] = None,
+    ) -> TeacherAccount:
+        """Public registration always creates a Teacher account."""
+        return self._create_account(
+            teacher_code=teacher_code,
+            name=name,
+            email=email,
+            password=password,
+            department_code=department_code,
+            designation=designation,
+            teacher_id=teacher_id,
+            role=ROLE_TEACHER,
+        )
+
+    def has_admin(self) -> bool:
+        """Return True if at least one Admin account exists."""
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT 1 FROM teacher_accounts WHERE role = ? LIMIT 1",
+                (ROLE_ADMIN,),
+            ).fetchone()
+            return row is not None
+        finally:
+            if self._memory_conn is None:
+                conn.close()
+
+    def setup_first_admin(
+        self,
+        teacher_code: str,
+        name: str,
+        email: str,
+        password: str,
+        department_code: str = "",
+        designation: str = "",
+    ) -> TeacherAccount:
+        """One-time local first-admin setup; forbidden once any admin exists."""
+        if self.has_admin():
+            raise AuthorizationError(
+                "An administrator account already exists. First-time admin setup is locked."
+            )
+        return self._create_account(
+            teacher_code=teacher_code,
+            name=name,
+            email=email,
+            password=password,
+            department_code=department_code,
+            designation=designation,
+            role=ROLE_ADMIN,
+        )
 
     def login(
         self,
@@ -501,3 +693,47 @@ class TeacherAuthManager:
         if self._memory_conn is not None:
             self._memory_conn.close()
             self._memory_conn = None
+
+
+# ── Process-wide active auth context & permission guards ──────────────────
+_ACTIVE_ACCOUNT: Optional[TeacherAccount] = None
+
+
+def set_active_account(account: Optional[TeacherAccount]) -> None:
+    """Set the active authenticated account for service/UI permission checks."""
+    global _ACTIVE_ACCOUNT
+    _ACTIVE_ACCOUNT = account
+
+
+def get_active_account() -> Optional[TeacherAccount]:
+    """Return the currently authenticated account, or None."""
+    return _ACTIVE_ACCOUNT
+
+
+def require_authenticated(account: Optional[TeacherAccount] = None) -> TeacherAccount:
+    """Ensure an active, authenticated account is present."""
+    acc = account if account is not None else _ACTIVE_ACCOUNT
+    if acc is None or not acc.is_active:
+        raise AuthorizationError("Authentication is required for this action.")
+    return acc
+
+
+def require_admin(account: Optional[TeacherAccount] = None) -> TeacherAccount:
+    """Ensure the active account has the Admin role."""
+    acc = require_authenticated(account)
+    if acc.role != ROLE_ADMIN:
+        raise AuthorizationError("Administrator privileges are required for this action.")
+    return acc
+
+
+def require_teacher_timetable_access(
+    teacher_id: int,
+    account: Optional[TeacherAccount] = None,
+) -> TeacherAccount:
+    """Allow Admins or a Teacher exporting their own linked timetable."""
+    acc = require_authenticated(account)
+    if acc.role == ROLE_ADMIN:
+        return acc
+    if acc.teacher_id is None or acc.teacher_id != teacher_id:
+        raise AuthorizationError("Teachers may only export their own timetable.")
+    return acc
