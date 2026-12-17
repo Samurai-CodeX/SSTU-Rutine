@@ -1,13 +1,8 @@
 from __future__ import annotations
 
-from PySide6.QtCore import (
-    QEasingCurve,
-    QParallelAnimationGroup,
-    QPoint,
-    QPropertyAnimation,
-    Qt,
-    Signal,
-)
+import sqlite3
+
+from PySide6.QtCore import QEasingCurve, QParallelAnimationGroup, QPropertyAnimation, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
@@ -19,13 +14,25 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
-    QScrollArea,
-    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from responsive_ui import (
+    MEDIUM,
+    ResponsiveRow,
+    ContentStack,
+    ElidedLabel,
+    WrappingLabel,
+    prepare_page,
+    scroll_page,
+)
+
 from config import DATABASE_PATH, REMEMBER_TOKEN_PATH
+from profile_images import ImageValidationError, load_profile_image
+from profile_photo_widgets import (
+    CircularAvatar, ProfilePhotoCropDialog, account_initials, avatar_image,
+)
 from database import backup_database, restore_database
 from styles import (
     DANGER_BUTTON_STYLE,
@@ -164,7 +171,7 @@ def _password_row(placeholder: str) -> tuple[QWidget, QLineEdit]:
 
     toggle = QPushButton("Show")
     toggle.setCheckable(True)
-    toggle.setFixedWidth(64)
+    toggle.setMinimumWidth(64)
     toggle.setStyleSheet(SECONDARY_BUTTON_STYLE)
     toggle.setCursor(Qt.CursorShape.PointingHandCursor)
 
@@ -183,6 +190,7 @@ class TeacherAuthPage(QWidget):
     """Full-stack Teacher Login, Registration, and Account Management page."""
 
     auth_changed = Signal(object)  # Emits TeacherAccount or None
+    profile_image_changed = Signal(object)  # QImage or None; no profile/form reload.
     database_restored = Signal()
 
     def __init__(
@@ -196,10 +204,12 @@ class TeacherAuthPage(QWidget):
         self.auth = TeacherAuthManager(db_path)
         self.session_token_path = session_token_path
         self.current_session: AuthSession | None = None
+        self.profile_image = None
+        self._has_profile_image = False
         self._switch_anim: QParallelAnimationGroup | None = None
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(36, 28, 36, 28)
+        root.setContentsMargins(20, 20, 20, 20)
         root.setSpacing(18)
 
         # Clean page header (no extra badge button)
@@ -220,11 +230,12 @@ class TeacherAuthPage(QWidget):
         root.addLayout(header)
 
         # Main stacked view: 0 = Unified Auth Wrapper, 1 = Signed-in Dashboard
-        self.view_stack = QStackedWidget()
+        self.view_stack = ContentStack()
         self.view_stack.addWidget(self._build_auth_view())
         self.view_stack.addWidget(self._build_dashboard_view())
         root.addWidget(self.view_stack, 1)
 
+        prepare_page(self)
         restored = self.restore_remembered_session()
         if not restored and auto_login_demo:
             self.login_demo_admin()
@@ -242,7 +253,6 @@ class TeacherAuthPage(QWidget):
         self.auth_card = QFrame()
         self.auth_card.setObjectName("authCard")
         self.auth_card.setStyleSheet(CARD_FRAME_STYLE)
-        self.auth_card.setMinimumWidth(480)
         self.auth_card.setMaximumWidth(560)
 
         card_layout = QVBoxLayout(self.auth_card)
@@ -253,7 +263,7 @@ class TeacherAuthPage(QWidget):
         track = QFrame()
         track.setObjectName("segmentTrack")
         track.setStyleSheet(SEGMENT_TRACK_STYLE)
-        pill_row = QHBoxLayout(track)
+        pill_row = ResponsiveRow(track, breakpoint=0)
         pill_row.setContentsMargins(5, 5, 5, 5)
         pill_row.setSpacing(6)
 
@@ -276,7 +286,7 @@ class TeacherAuthPage(QWidget):
         card_layout.addWidget(self.auth_banner)
 
         # Stacked forms inside the single wrapper
-        self.form_stack = QStackedWidget()
+        self.form_stack = ContentStack()
         self.form_stack.addWidget(self._build_login_form())
         self.form_stack.addWidget(self._build_register_form())
         self.form_stack.addWidget(self._build_first_admin_form())
@@ -292,7 +302,7 @@ class TeacherAuthPage(QWidget):
         center_row.addStretch(1)
         outer.addLayout(center_row)
         outer.addStretch(2)
-        return wrapper
+        return scroll_page(wrapper)
 
     def _build_login_form(self) -> QWidget:
         widget = QWidget()
@@ -328,7 +338,7 @@ class TeacherAuthPage(QWidget):
         self.login_password.returnPressed.connect(self._handle_login)
         layout.addWidget(self.login_btn)
 
-        demo_row = QHBoxLayout()
+        demo_row = ResponsiveRow(breakpoint=0)
         demo_row.setSpacing(8)
 
         self.demo_admin_login_btn = QPushButton("🛡️  Demo Admin (ADMIN)")
@@ -489,26 +499,14 @@ class TeacherAuthPage(QWidget):
 
         self.form_stack.setCurrentIndex(index)
 
-        end_pos = target.pos()
-        offset_x = 28 if index > prev_index else -28
-        start_pos = QPoint(end_pos.x() + offset_x, end_pos.y())
-        target.move(start_pos)
-
         fade_anim = QPropertyAnimation(effect, b"opacity", self)
         fade_anim.setDuration(240)
         fade_anim.setStartValue(0.0)
         fade_anim.setEndValue(1.0)
         fade_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
 
-        slide_anim = QPropertyAnimation(target, b"pos", self)
-        slide_anim.setDuration(240)
-        slide_anim.setStartValue(start_pos)
-        slide_anim.setEndValue(end_pos)
-        slide_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-
         group = QParallelAnimationGroup(self)
         group.addAnimation(fade_anim)
-        group.addAnimation(slide_anim)
         group.finished.connect(lambda: target.setGraphicsEffect(None))
         self._switch_anim = group
         group.start()
@@ -531,37 +529,30 @@ class TeacherAuthPage(QWidget):
         profile_card = QFrame()
         profile_card.setObjectName("authCard")
         profile_card.setStyleSheet(CARD_FRAME_STYLE)
-        p_layout = QHBoxLayout(profile_card)
+        p_layout = ResponsiveRow(profile_card)
         p_layout.setContentsMargins(24, 20, 24, 20)
         p_layout.setSpacing(18)
 
-        self.avatar_badge = QLabel("RA")
-        self.avatar_badge.setFixedSize(60, 60)
-        self.avatar_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.avatar_badge.setStyleSheet(
-            "background-color: #312e81; color: #e0e7ff;"
-            " border: 2px solid #6366f1; border-radius: 30px;"
-            " font-size: 18px; font-weight: bold;"
-        )
+        self.avatar_badge = CircularAvatar(60)
         p_layout.addWidget(self.avatar_badge)
 
         info_col = QVBoxLayout()
         info_col.setSpacing(4)
 
-        self.profile_name_lbl = QLabel("Teacher Name")
+        self.profile_name_lbl = WrappingLabel("Teacher Name")
         self.profile_name_lbl.setStyleSheet(
             "color: #f1f5f9; font-size: 20px; font-weight: bold;"
             " background: transparent; border: none;"
         )
         info_col.addWidget(self.profile_name_lbl)
 
-        self.profile_meta_lbl = QLabel("Code · Department · Designation")
+        self.profile_meta_lbl = ElidedLabel("Code · Department · Designation")
         self.profile_meta_lbl.setStyleSheet(
             "color: #a5b4fc; font-size: 13px; background: transparent; border: none;"
         )
         info_col.addWidget(self.profile_meta_lbl)
 
-        self.profile_email_lbl = QLabel("email@sstu.ac.bd")
+        self.profile_email_lbl = ElidedLabel("email@sstu.ac.bd")
         self.profile_email_lbl.setStyleSheet(
             "color: #94a3b8; font-size: 12px; background: transparent; border: none;"
         )
@@ -576,9 +567,10 @@ class TeacherAuthPage(QWidget):
         p_layout.addWidget(self.logout_btn)
 
         layout.addWidget(profile_card)
+        layout.addWidget(self._build_profile_photo_section())
 
         # Lower 2-column cards: Edit Profile on Left, Change Password + Session Info on Right
-        lower = QHBoxLayout()
+        lower = ResponsiveRow(breakpoint=MEDIUM)
         lower.setSpacing(16)
 
         # Edit Profile card
@@ -629,7 +621,7 @@ class TeacherAuthPage(QWidget):
 
         edit_layout.addLayout(edit_form)
 
-        edit_btn_row = QHBoxLayout()
+        edit_btn_row = ResponsiveRow()
         edit_btn_row.setSpacing(10)
 
         self.save_profile_btn = QPushButton("Save Profile Changes")
@@ -669,7 +661,7 @@ class TeacherAuthPage(QWidget):
         self.db_tools_banner.hide()
         db_t_layout.addWidget(self.db_tools_banner)
 
-        db_btn_row = QHBoxLayout()
+        db_btn_row = ResponsiveRow()
         db_btn_row.setSpacing(10)
 
         self.backup_db_btn = QPushButton("💾 Backup Database...")
@@ -772,14 +764,106 @@ class TeacherAuthPage(QWidget):
         layout.addLayout(lower)
         layout.addStretch()
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setStyleSheet(
-            "QScrollArea { background-color: transparent; border: none; }"
-        )
-        scroll.setWidget(page)
-        return scroll
+        return scroll_page(page)
+
+    def _build_profile_photo_section(self):
+        card = QFrame()
+        card.setObjectName("authCard")
+        card.setStyleSheet(CARD_FRAME_STYLE)
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(24, 20, 24, 20)
+        title = QLabel("Profile Photo")
+        title.setStyleSheet("font-size: 15px; font-weight: bold; background: transparent;")
+        layout.addWidget(title)
+        row = ResponsiveRow()
+        self.photo_avatar = CircularAvatar(96)
+        row.addWidget(self.photo_avatar)
+        details = QVBoxLayout()
+        hint = QLabel("JPEG or PNG, up to 5 MB. Choose a square crop before saving your photo.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #94a3b8; font-size: 12px; background: transparent;")
+        details.addWidget(hint)
+        actions = ResponsiveRow(breakpoint=0)
+        self.upload_photo_btn = QPushButton("Upload Photo")
+        self.upload_photo_btn.setStyleSheet(PRIMARY_BUTTON_STYLE)
+        self.upload_photo_btn.clicked.connect(self._handle_upload_photo)
+        self.remove_photo_btn = QPushButton("Remove Photo")
+        self.remove_photo_btn.setStyleSheet(DANGER_BUTTON_STYLE)
+        self.remove_photo_btn.setEnabled(False)
+        self.remove_photo_btn.clicked.connect(self._handle_remove_photo)
+        actions.addWidget(self.upload_photo_btn)
+        actions.addWidget(self.remove_photo_btn)
+        details.addLayout(actions)
+        row.addLayout(details, 1)
+        layout.addLayout(row)
+        self.photo_banner = QLabel()
+        self.photo_banner.setWordWrap(True)
+        self.photo_banner.hide()
+        layout.addWidget(self.photo_banner)
+        return card
+
+    def _show_photo_message(self, text, *, is_error=False):
+        self.photo_banner.setText(text)
+        self.photo_banner.setStyleSheet(BANNER_ERROR_STYLE if is_error else BANNER_SUCCESS_STYLE)
+        self.photo_banner.setVisible(bool(text))
+
+    def _refresh_profile_photo(self):
+        data = None
+        error_message = ""
+        if self.current_session is not None:
+            try:
+                data = self.auth.get_profile_image(self.current_session.token)
+            except (AuthError, sqlite3.Error) as error:
+                error_message = f"Photo unavailable: {error}"
+        self._has_profile_image = data is not None
+        self.profile_image = avatar_image(data)
+        if data is not None and self.profile_image is None:
+            error_message = "The stored photo cannot be displayed. Upload a new photo or remove it."
+        for avatar in (self.avatar_badge, self.photo_avatar):
+            avatar.set_image(self.profile_image)
+        self.upload_photo_btn.setText("Change Photo" if self._has_profile_image else "Upload Photo")
+        self.remove_photo_btn.setEnabled(self._has_profile_image)
+        self._show_photo_message(error_message, is_error=bool(error_message))
+        self.profile_image_changed.emit(self.profile_image)
+
+    def _handle_upload_photo(self):
+        if self.current_session is None:
+            return
+        token = self.current_session.token
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Choose Profile Photo", "", "Images (*.jpg *.jpeg *.png)")
+        if not path:
+            return
+        try:
+            image = load_profile_image(path)
+            dialog = ProfilePhotoCropDialog(image, self)
+            try:
+                if dialog.exec() != ProfilePhotoCropDialog.DialogCode.Accepted:
+                    return
+                cropped_png = dialog.result_png
+            finally:
+                dialog.deleteLater()
+            if self.current_session is None or self.current_session.token != token:
+                raise AuthError("Your session changed. Choose the photo again after signing in.")
+            self.auth.update_profile_image(token, cropped_png)
+        except (ImageValidationError, AuthError, sqlite3.Error) as error:
+            self._show_photo_message(str(error), is_error=True)
+            return
+        self._refresh_profile_photo()
+        if self.profile_image is not None:
+            self._show_photo_message("Profile photo saved.")
+
+    def _handle_remove_photo(self):
+        if self.current_session is None:
+            return
+        try:
+            self.auth.remove_profile_image(self.current_session.token)
+        except (AuthError, sqlite3.Error) as error:
+            self._show_photo_message(str(error), is_error=True)
+            return
+        self._refresh_profile_photo()
+        if not self._has_profile_image:
+            self._show_photo_message("Profile photo removed.")
 
     def login_demo_teacher(self) -> None:
         """Ensure the dummy teacher exists and sign in to it for dashboard work."""
@@ -972,6 +1056,7 @@ class TeacherAuthPage(QWidget):
             self.auth.logout(self.current_session.token)
         clear_remembered_token(self.session_token_path)
         self.current_session = None
+        self._refresh_profile_photo()
         set_active_account(None)
         self.pw_banner.hide()
         self.profile_banner.hide()
@@ -1022,7 +1107,9 @@ class TeacherAuthPage(QWidget):
         set_active_account(teacher)
         self._refresh_first_admin_visibility()
 
-        self.avatar_badge.setText(teacher.teacher_code[:3])
+        self.avatar_badge.setText(account_initials(teacher))
+        self.photo_avatar.setText(account_initials(teacher))
+        self._refresh_profile_photo()
         self.profile_name_lbl.setText(teacher.name)
 
         meta_parts = [f"Role: {teacher.role}", f"Code: {teacher.teacher_code}"]
@@ -1114,6 +1201,7 @@ class TeacherAuthPage(QWidget):
 
         clear_remembered_token(self.session_token_path)
         self.current_session = None
+        self._refresh_profile_photo()
         set_active_account(None)
         self._refresh_first_admin_visibility()
         self.view_stack.setCurrentIndex(0)

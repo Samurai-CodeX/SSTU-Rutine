@@ -21,13 +21,24 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
-    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 from sqlalchemy.exc import SQLAlchemyError
 
+from responsive_ui import (
+    WIDE,
+    ResponsiveRow,
+    CardLayout,
+    ContentStack,
+    ElidedLabel,
+    WrappingLabel,
+    prepare_page,
+    scroll_page,
+)
+
 from config import APP_NAME, get_logo_path
+from profile_photo_widgets import CircularAvatar, account_initials
 from course_offering_service import get_course_offerings
 from course_service import get_courses
 from department_service import get_departments
@@ -148,13 +159,14 @@ class OverviewPage(QWidget):
         self._pulse_anim: QPropertyAnimation | None = None
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(36, 32, 36, 32)
+        root.setContentsMargins(20, 20, 20, 20)
         root.setSpacing(0)
 
-        self.stack = QStackedWidget()
+        self.stack = ContentStack()
         self.stack.addWidget(self._build_logged_out_view())
         self.stack.addWidget(self._build_dashboard_view())
         root.addWidget(self.stack)
+        prepare_page(self)
 
     # ── Logged-Out Landing View ───────────────────────────────────────────
     def _build_logged_out_view(self) -> QWidget:
@@ -180,11 +192,11 @@ class OverviewPage(QWidget):
         """)
 
         hero_layout = QVBoxLayout(hero)
-        hero_layout.setContentsMargins(48, 44, 48, 44)
+        hero_layout.setContentsMargins(24, 24, 24, 24)
         hero_layout.setSpacing(0)
 
         # Top row: Logo + Badge
-        brand_row = QHBoxLayout()
+        brand_row = ResponsiveRow()
         brand_row.setSpacing(18)
 
         logo_lbl = QLabel()
@@ -208,7 +220,7 @@ class OverviewPage(QWidget):
         badge_col = QVBoxLayout()
         badge_col.setSpacing(6)
         badge = QLabel("✨  University Routine & Schedule Manager")
-        badge.setFixedHeight(28)
+        badge.setMinimumHeight(28)
         badge.setStyleSheet("""
             QLabel {
                 background-color: #312e81;
@@ -259,7 +271,7 @@ class OverviewPage(QWidget):
         hero_layout.addSpacing(24)
 
         # Feature pills
-        pills_row = QHBoxLayout()
+        pills_row = CardLayout(card_width=220)
         pills_row.setSpacing(10)
         for icon, text in [
             ("🤖", "OR-Tools Auto-Scheduler"),
@@ -296,7 +308,7 @@ class OverviewPage(QWidget):
                 border-radius: 14px;
             }
         """)
-        lp_layout = QHBoxLayout(login_prompt_card)
+        lp_layout = ResponsiveRow(login_prompt_card)
         lp_layout.setContentsMargins(28, 22, 28, 22)
         lp_layout.setSpacing(16)
 
@@ -321,20 +333,20 @@ class OverviewPage(QWidget):
 
         login_cta_btn = QPushButton("🔑  Login as Teacher →")
         login_cta_btn.setStyleSheet(PRIMARY_BUTTON_STYLE)
-        login_cta_btn.setFixedHeight(42)
+        login_cta_btn.setMinimumHeight(42)
         login_cta_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         login_cta_btn.clicked.connect(lambda: self._go_to(4))
         lp_layout.addWidget(login_cta_btn)
 
         close_btn = QPushButton("Close App")
         close_btn.setStyleSheet(CANCEL_BUTTON_STYLE)
-        close_btn.setFixedHeight(42)
+        close_btn.setMinimumHeight(42)
         close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         close_btn.clicked.connect(self.on_close_callback)
         lp_layout.addWidget(close_btn)
 
         outer.addWidget(login_prompt_card)
-        return page
+        return scroll_page(page)
 
     # ── Logged-In Teacher Dashboard View ──────────────────────────────────
     def _build_dashboard_view(self) -> QWidget:
@@ -358,28 +370,21 @@ class OverviewPage(QWidget):
                 border-radius: 16px;
             }
         """)
-        w_layout = QHBoxLayout(welcome_card)
+        w_layout = ResponsiveRow(welcome_card)
         w_layout.setContentsMargins(26, 22, 26, 22)
         w_layout.setSpacing(18)
 
-        self.dash_avatar = QLabel("DR")
-        self.dash_avatar.setFixedSize(62, 62)
-        self.dash_avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.dash_avatar.setStyleSheet(
-            "background-color: #312e81; color: #e0e7ff;"
-            " border: 2px solid #6366f1; border-radius: 31px;"
-            " font-size: 18px; font-weight: bold;"
-        )
+        self.dash_avatar = CircularAvatar(62)
         w_layout.addWidget(self.dash_avatar)
 
         w_text = QVBoxLayout()
         w_text.setSpacing(4)
 
-        self.dash_welcome_lbl = QLabel("Welcome back, Teacher")
+        self.dash_welcome_lbl = WrappingLabel("Welcome back, Teacher")
         self.dash_welcome_lbl.setStyleSheet(TITLE_STYLE)
         w_text.addWidget(self.dash_welcome_lbl)
 
-        self.dash_meta_lbl = QLabel("Code · Department · Designation")
+        self.dash_meta_lbl = ElidedLabel("Code · Department · Designation")
         self.dash_meta_lbl.setStyleSheet(
             "color: #a5b4fc; font-size: 13px; background: transparent; border: none;"
         )
@@ -401,7 +406,7 @@ class OverviewPage(QWidget):
         layout.addWidget(welcome_card)
 
         # Live Stat Cards Row
-        stats_row = QHBoxLayout()
+        stats_row = CardLayout(card_width=180)
         stats_row.setSpacing(14)
         self.stat_labels: dict[str, QLabel] = {}
 
@@ -459,7 +464,7 @@ class OverviewPage(QWidget):
             }
         """)
         _apply_glow(next_card, QColor(99, 102, 241, 100), blur=24)
-        nc_layout = QHBoxLayout(next_card)
+        nc_layout = ResponsiveRow(next_card)
         nc_layout.setContentsMargins(22, 14, 22, 14)
         nc_layout.setSpacing(18)
 
@@ -495,7 +500,7 @@ class OverviewPage(QWidget):
         nc_badge_row.addStretch()
         nc_left.addLayout(nc_badge_row)
 
-        self.next_course_lbl = QLabel("No upcoming class scheduled")
+        self.next_course_lbl = WrappingLabel("No upcoming class scheduled")
         self.next_course_lbl.setStyleSheet(
             "color: #f1f5f9; font-size: 15px; font-weight: bold;"
             " background: transparent; border: none;"
@@ -503,16 +508,16 @@ class OverviewPage(QWidget):
         nc_left.addWidget(self.next_course_lbl)
 
         # Highlighted Dept + Room & Location pills with glow
-        nc_highlights = QHBoxLayout()
+        nc_highlights = ResponsiveRow()
         nc_highlights.setSpacing(8)
 
-        self.next_dept_badge = QLabel()
+        self.next_dept_badge = WrappingLabel()
         self.next_dept_badge.setStyleSheet(DEPT_HIGHLIGHT_STYLE)
         _apply_glow(self.next_dept_badge, QColor(99, 102, 241, 110), blur=14)
         self.next_dept_badge.hide()
         nc_highlights.addWidget(self.next_dept_badge)
 
-        self.next_room_badge = QLabel()
+        self.next_room_badge = WrappingLabel()
         self.next_room_badge.setStyleSheet(ROOM_HIGHLIGHT_STYLE)
         _apply_glow(self.next_room_badge, QColor(16, 185, 129, 110), blur=14)
         self.next_room_badge.hide()
@@ -552,7 +557,7 @@ class OverviewPage(QWidget):
         nc_right.addWidget(self.next_timer_lbl)
 
         self.next_progress = QProgressBar()
-        self.next_progress.setFixedWidth(180)
+        self.next_progress.setMaximumWidth(240)
         self.next_progress.setFixedHeight(6)
         self.next_progress.setTextVisible(False)
         self.next_progress.setRange(0, 100)
@@ -584,7 +589,7 @@ class OverviewPage(QWidget):
         tl_outer.setContentsMargins(20, 14, 20, 14)
         tl_outer.setSpacing(10)
 
-        tl_header = QHBoxLayout()
+        tl_header = ResponsiveRow()
         tl_title = QLabel("🕒  Today's Timeline")
         tl_title.setStyleSheet(
             "color: #f1f5f9; font-size: 14px; font-weight: bold;"
@@ -608,12 +613,20 @@ class OverviewPage(QWidget):
 
         self.timeline_row = QHBoxLayout()
         self.timeline_row.setSpacing(8)
-        tl_outer.addLayout(self.timeline_row)
+        timeline_content = QWidget()
+        timeline_content.setLayout(self.timeline_row)
+        self.timeline_scroll = QScrollArea()
+        self.timeline_scroll.setWidgetResizable(True)
+        self.timeline_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.timeline_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.timeline_scroll.setMinimumHeight(180)
+        self.timeline_scroll.setWidget(timeline_content)
+        tl_outer.addWidget(self.timeline_scroll)
 
         layout.addWidget(timeline_card)
 
         # Lower 3-Column Section: Weekly Classes Pie Chart + Today's Classes + Quick Actions
-        lower = QHBoxLayout()
+        lower = ResponsiveRow(breakpoint=WIDE)
         lower.setSpacing(16)
 
         # Left: Weekly Classes by Department Pie Chart
@@ -686,7 +699,7 @@ class OverviewPage(QWidget):
         t_layout.setContentsMargins(20, 18, 20, 16)
         t_layout.setSpacing(10)
 
-        t_header = QHBoxLayout()
+        t_header = ResponsiveRow()
         t_header.setSpacing(8)
         t_title = QLabel("📅  Today's Classes")
         t_title.setStyleSheet(
@@ -713,21 +726,13 @@ class OverviewPage(QWidget):
         t_header.addWidget(self.today_count_badge)
         t_layout.addLayout(t_header)
 
-        # Scrollable list of today's class slots
-        self.today_scroll = QScrollArea()
-        self.today_scroll.setWidgetResizable(True)
-        self.today_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.today_scroll.setStyleSheet(
-            "QScrollArea { background: transparent; border: none; }"
-        )
         self.today_list_container = QWidget()
         self.today_list_container.setStyleSheet("background: transparent;")
         self.today_list_layout = QVBoxLayout(self.today_list_container)
         self.today_list_layout.setContentsMargins(0, 0, 2, 0)
         self.today_list_layout.setSpacing(8)
         self.today_list_layout.addStretch()
-        self.today_scroll.setWidget(self.today_list_container)
-        t_layout.addWidget(self.today_scroll, 1)
+        t_layout.addWidget(self.today_list_container, 1)
 
         self.teaching_summary_lbl = QLabel()
         self.teaching_summary_lbl.setWordWrap(True)
@@ -746,7 +751,7 @@ class OverviewPage(QWidget):
         a_layout.setContentsMargins(20, 18, 20, 18)
         a_layout.setSpacing(12)
 
-        a_header = QHBoxLayout()
+        a_header = ResponsiveRow()
         a_title = QLabel("⚡  Quick Actions")
         a_title.setStyleSheet(
             "color: #f1f5f9; font-size: 15px; font-weight: bold;"
@@ -762,7 +767,7 @@ class OverviewPage(QWidget):
         a_header.addWidget(a_hint)
         a_layout.addLayout(a_header)
 
-        tiles_grid = QGridLayout()
+        tiles_grid = CardLayout(card_width=140, max_columns=2)
         tiles_grid.setSpacing(10)
         self._action_tiles: list[tuple[QPushButton, int]] = []
 
@@ -837,7 +842,7 @@ class OverviewPage(QWidget):
             t_inner.addWidget(sub_lbl)
 
             tile.clicked.connect(lambda _=False, p=page_idx: self._go_to(p))
-            tiles_grid.addWidget(tile, idx_tile // 2, idx_tile % 2)
+            tiles_grid.addWidget(tile)
             self._action_tiles.append((tile, page_idx))
 
         a_layout.addLayout(tiles_grid, 1)
@@ -845,28 +850,20 @@ class OverviewPage(QWidget):
 
         layout.addLayout(lower, 1)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        scroll.setStyleSheet(
-            "QScrollArea { background-color: transparent; border: none; }"
-        )
-        scroll.setWidget(page)
-        return scroll
+        return scroll_page(page)
 
     # ── State & Refresh ───────────────────────────────────────────────────
     def set_teacher(self, teacher) -> None:
         """Switch Overview between Logged-Out landing (None) and Teacher Dashboard."""
         self.current_teacher = teacher
         if teacher is None:
+            self.dash_avatar.set_image(None)
             self._countdown_timer.stop()
             self._scheduled_items = []
             self.stack.setCurrentIndex(0)
             return
 
-        self.dash_avatar.setText(teacher.teacher_code[:3])
+        self.dash_avatar.setText(account_initials(teacher))
         self.dash_welcome_lbl.setText(f"Welcome back, {teacher.name}")
         meta_parts = [f"Code: {teacher.teacher_code}"]
         if teacher.department_code:
@@ -1047,6 +1044,7 @@ class OverviewPage(QWidget):
         while self.today_list_layout.count() > 1:
             child = self.today_list_layout.takeAt(0)
             if child.widget():
+                child.widget().hide()
                 child.widget().deleteLater()
 
         count = len(entries_today)
@@ -1123,8 +1121,9 @@ class OverviewPage(QWidget):
             r_layout.setContentsMargins(12, 9, 12, 9)
             r_layout.setSpacing(6)
 
-            top_line = QHBoxLayout()
-            course_lbl = QLabel(f"{icon}  {code} — {title}")
+            top_line = ResponsiveRow()
+            course_lbl = WrappingLabel(f"{icon}  {code} — {title}")
+            course_lbl.setWordWrap(True)
             course_lbl.setStyleSheet(
                 "color: #f1f5f9; font-size: 12px; font-weight: bold;"
                 " background: transparent; border: none;"
@@ -1164,20 +1163,22 @@ class OverviewPage(QWidget):
             r_layout.addLayout(top_line)
 
             # Highlighted Department & Room/Location badges
-            badge_line = QHBoxLayout()
+            badge_line = ResponsiveRow()
             badge_line.setSpacing(6)
 
-            dept_badge = QLabel(f"🏫 {dept_str}")
+            dept_badge = WrappingLabel(f"🏫 {dept_str}")
+            dept_badge.setWordWrap(True)
             dept_badge.setStyleSheet(DEPT_HIGHLIGHT_STYLE)
             badge_line.addWidget(dept_badge)
 
-            room_badge = QLabel(f"📍 {room_str}")
+            room_badge = WrappingLabel(f"📍 {room_str}")
+            room_badge.setWordWrap(True)
             room_badge.setStyleSheet(ROOM_HIGHLIGHT_STYLE)
             badge_line.addWidget(room_badge)
             badge_line.addStretch()
             r_layout.addLayout(badge_line)
 
-            meta_lbl = QLabel(f"🕒 {time_str}   •   📋 {plan.name}")
+            meta_lbl = ElidedLabel(f"🕒 {time_str}   •   📋 {plan.name}")
             meta_lbl.setStyleSheet(
                 "color: #94a3b8; font-size: 11px;"
                 " background: transparent; border: none;"
@@ -1200,6 +1201,7 @@ class OverviewPage(QWidget):
         while self.timeline_row.count() > 0:
             item = self.timeline_row.takeAt(0)
             if item.widget():
+                item.widget().hide()
                 item.widget().deleteLater()
 
         try:
@@ -1231,7 +1233,7 @@ class OverviewPage(QWidget):
             if not lunch_inserted and prev_slot is not None and gap_minutes > short_break:
                 lunch_inserted = True
                 lunch_box = QFrame()
-                lunch_box.setFixedWidth(56)
+                lunch_box.setMinimumWidth(56)
                 lunch_box.setStyleSheet("""
                     QFrame {
                         background-color: #292012;
@@ -1260,6 +1262,7 @@ class OverviewPage(QWidget):
             is_past = now_time >= slot.end_time
 
             block = QFrame()
+            block.setMinimumWidth(130)
             b_layout = QVBoxLayout(block)
             b_layout.setContentsMargins(10, 8, 10, 8)
             b_layout.setSpacing(3)
@@ -1313,14 +1316,14 @@ class OverviewPage(QWidget):
                         blur=14,
                     )
 
-                c_lbl = QLabel(code)
+                c_lbl = ElidedLabel(code)
                 c_lbl.setStyleSheet(
                     "color: #f1f5f9; font-size: 12px; font-weight: bold;"
                     " background: transparent; border: none;"
                 )
                 b_layout.addWidget(c_lbl)
 
-                meta_lbl = QLabel(f"{dept_code} • 📍 {room_num}")
+                meta_lbl = ElidedLabel(f"{dept_code} • 📍 {room_num}")
                 meta_lbl.setStyleSheet(
                     "color: #cbd5e1; font-size: 10px;"
                     " background: transparent; border: none;"

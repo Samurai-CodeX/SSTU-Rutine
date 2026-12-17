@@ -4,7 +4,6 @@ from PySide6.QtWidgets import (
     QWidget,
     QLabel,
     QVBoxLayout,
-    QHBoxLayout,
     QFormLayout,
     QGroupBox,
     QComboBox,
@@ -17,6 +16,8 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QAbstractItemView,
 )
+
+from responsive_ui import ResponsiveRow, prepare_page
 
 from batch_service import (
     create_batch,
@@ -125,7 +126,7 @@ class BatchDataPage(QWidget):
             self.reset_batch_form
         )
 
-        button_row = QHBoxLayout()
+        button_row = ResponsiveRow()
         button_row.addWidget(self.save_batch_button)
         button_row.addWidget(self.cancel_button)
         batch_form.addRow("", button_row)
@@ -183,7 +184,7 @@ class BatchDataPage(QWidget):
 
         layout.addWidget(self.batch_table)
 
-        table_button_layout = QHBoxLayout()
+        table_button_layout = ResponsiveRow()
 
         self.edit_batch_button = QPushButton("Edit Selected")
         self.edit_batch_button.setStyleSheet(CANCEL_BUTTON_STYLE)
@@ -209,6 +210,7 @@ class BatchDataPage(QWidget):
 
         self.load_departments()
         self.load_batches()
+        prepare_page(self)
 
     def showEvent(self, event):
         super().showEvent(event)

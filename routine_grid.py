@@ -24,6 +24,8 @@ from PySide6.QtWidgets import (
 )
 
 from routine_entry_service import WORKING_DAYS, get_current_slots
+from responsive_ui import prepare_page
+
 from styles import TABLE_STYLE
 
 MIME_TYPE = "application/x-routine-session"
@@ -83,7 +85,8 @@ class DragDropTableWidget(QTableWidget):
 
         pixmap = self.renderDragCard(self.drag_cell_data)
         drag.setPixmap(pixmap)
-        drag.setHotSpot(QPoint(pixmap.width() // 2, pixmap.height() // 2))
+        logical_size = pixmap.deviceIndependentSize()
+        drag.setHotSpot(QPoint(round(logical_size.width() / 2), round(logical_size.height() / 2)))
 
         drag.exec(Qt.DropAction.MoveAction)
         self.drag_cell_data = None
@@ -107,7 +110,9 @@ class DragDropTableWidget(QTableWidget):
     def renderDragCard(self, cell_data: dict) -> QPixmap:
         width = 170
         height = 65
-        pixmap = QPixmap(width, height)
+        ratio = self.devicePixelRatioF()
+        pixmap = QPixmap(round(width * ratio), round(height * ratio))
+        pixmap.setDevicePixelRatio(ratio)
         pixmap.fill(Qt.GlobalColor.transparent)
 
         painter = QPainter(pixmap)
@@ -278,7 +283,8 @@ class RoutineGrid(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
         self.table.setWordWrap(True)
-        self.table.setMinimumHeight(420)
+        self.table.setMinimumHeight(340)
+        self.table.setProperty("timetable", True)
 
         self.table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Stretch
@@ -294,6 +300,7 @@ class RoutineGrid(QWidget):
 
         layout.addWidget(self.table)
         self.reload_slots()
+        prepare_page(self)
 
     def reload_slots(self):
         try:

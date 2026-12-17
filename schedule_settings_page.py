@@ -5,14 +5,14 @@ from PySide6.QtWidgets import (
     QWidget,
     QLabel,
     QVBoxLayout,
-    QHBoxLayout,
-    QGridLayout,
     QFormLayout,
     QGroupBox,
     QTimeEdit,
     QSpinBox,
     QPushButton,
 )
+
+from responsive_ui import MEDIUM, ResponsiveRow, CardLayout, prepare_page
 
 from schedule_service import (
     DEFAULT_CLASS_DURATION,
@@ -150,7 +150,7 @@ class ScheduleSettingsPage(QWidget):
         subtitle.setStyleSheet(SUMMARY_STYLE)
         page_layout.addWidget(subtitle)
 
-        content_layout = QHBoxLayout()
+        content_layout = ResponsiveRow(breakpoint=MEDIUM)
         content_layout.setSpacing(18)
 
         settings_card = self.create_settings_card()
@@ -163,13 +163,13 @@ class ScheduleSettingsPage(QWidget):
 
         self.connect_input_signals()
         self.load_saved_settings()
+        prepare_page(self)
 
     def create_settings_card(self) -> QGroupBox:
         settings_card = QGroupBox(
             "Daily Schedule Settings"
         )
         settings_card.setStyleSheet(CARD_STYLE)
-        settings_card.setMinimumWidth(360)
 
         form = QFormLayout(settings_card)
         form.setSpacing(14)
@@ -285,7 +285,7 @@ class ScheduleSettingsPage(QWidget):
         )
         preview_layout.addWidget(morning_label)
 
-        self.morning_slots_layout = QGridLayout()
+        self.morning_slots_layout = CardLayout(card_width=180, max_columns=2)
         self.morning_slots_layout.setSpacing(8)
         preview_layout.addLayout(
             self.morning_slots_layout
@@ -311,7 +311,7 @@ class ScheduleSettingsPage(QWidget):
             afternoon_label
         )
 
-        self.afternoon_slots_layout = QGridLayout()
+        self.afternoon_slots_layout = CardLayout(card_width=180, max_columns=2)
         self.afternoon_slots_layout.setSpacing(8)
         preview_layout.addLayout(
             self.afternoon_slots_layout
@@ -532,27 +532,19 @@ class ScheduleSettingsPage(QWidget):
 
     def render_slots(
         self,
-        target_layout: QGridLayout,
+        target_layout: CardLayout,
         slots,
     ):
         self.clear_layout(target_layout)
 
-        columns = 2
-
-        for index, slot in enumerate(slots):
+        for slot in slots:
             chip = QLabel(
                 f"Slot {slot.number}\n{slot.label}"
             )
             chip.setStyleSheet(SLOT_CHIP_STYLE)
 
-            row = index // columns
-            column = index % columns
-
-            target_layout.addWidget(
-                chip,
-                row,
-                column,
-            )
+            chip.setWordWrap(True)
+            target_layout.addWidget(chip)
 
     def clear_layout(self, target_layout):
         while target_layout.count():

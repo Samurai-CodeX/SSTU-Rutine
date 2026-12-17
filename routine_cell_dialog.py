@@ -1,6 +1,5 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QDialog,
     QFrame,
     QVBoxLayout,
     QHBoxLayout,
@@ -9,6 +8,8 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialogButtonBox,
 )
+
+from responsive_ui import ResponsiveDialog as QDialog
 
 from course_offering_service import get_course_offerings
 from course_service import get_courses
@@ -34,7 +35,7 @@ class RoutineCellDialog(QDialog):
         self.setWindowTitle(
             "Edit Class" if self.editing else "Place Class"
         )
-        self.setMinimumWidth(540)
+        self.resize(580, 520)
         self.setStyleSheet("""
             QDialog {
                 background-color: #1e293b;
@@ -123,7 +124,7 @@ class RoutineCellDialog(QDialog):
             return lbl
 
         self.course_input = QComboBox()
-        self.course_input.setMinimumContentsLength(30)
+        self.course_input.setMinimumContentsLength(12)
         self.course_input.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )

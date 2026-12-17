@@ -2,7 +2,6 @@ from PySide6.QtWidgets import (
     QWidget,
     QLabel,
     QVBoxLayout,
-    QHBoxLayout,
     QFormLayout,
     QGroupBox,
     QComboBox,
@@ -22,6 +21,8 @@ from room_service import (
     get_rooms,
     update_room,
 )
+from responsive_ui import ResponsiveRow, prepare_page
+
 from styles import (
     CARD_STYLE,
     DANGER_BUTTON_STYLE,
@@ -151,7 +152,7 @@ class RoomDataPage(QWidget):
 
         layout.addWidget(self.room_table)
 
-        button_layout = QHBoxLayout()
+        button_layout = ResponsiveRow()
         button_layout.setSpacing(10)
 
         self.edit_button = QPushButton("✏️ Edit Selected")
@@ -173,6 +174,7 @@ class RoomDataPage(QWidget):
 
         self.load_departments()
         self.load_rooms()
+        prepare_page(self)
 
     def showEvent(self, event):
         super().showEvent(event)

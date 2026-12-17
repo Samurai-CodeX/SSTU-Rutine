@@ -2,7 +2,6 @@ from PySide6.QtWidgets import (
     QWidget,
     QLabel,
     QVBoxLayout,
-    QHBoxLayout,
     QFormLayout,
     QGroupBox,
     QComboBox,
@@ -22,6 +21,8 @@ from teacher_service import (
     get_teachers,
     update_teacher,
 )
+from responsive_ui import ResponsiveRow, prepare_page
+
 from styles import (
     CARD_STYLE,
     DANGER_BUTTON_STYLE,
@@ -177,7 +178,7 @@ class TeacherDataPage(QWidget):
 
         layout.addWidget(self.teacher_table)
 
-        button_layout = QHBoxLayout()
+        button_layout = ResponsiveRow()
         button_layout.setSpacing(10)
 
         self.edit_button = QPushButton("✏️ Edit Selected")
@@ -200,6 +201,7 @@ class TeacherDataPage(QWidget):
         self.update_guest_fields()
         self.load_departments()
         self.load_teachers()
+        prepare_page(self)
 
     def showEvent(self, event):
         super().showEvent(event)

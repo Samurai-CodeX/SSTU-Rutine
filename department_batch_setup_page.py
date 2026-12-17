@@ -7,19 +7,19 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
     QFrame,
-    QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
     QSpinBox,
-    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
+
+from responsive_ui import ResponsiveRow, CardLayout, ContentStack, prepare_page
 
 from batch_service import (
     create_batch,
@@ -180,7 +180,7 @@ class DepartmentBatchSetupPage(QWidget):
         card_layout.setSpacing(12)
 
         # Card Header: Mode Pills + Stats Badge
-        top_bar = QHBoxLayout()
+        top_bar = ResponsiveRow()
         top_bar.setSpacing(8)
 
         card_title = QLabel("Academic Setup:")
@@ -226,7 +226,7 @@ class DepartmentBatchSetupPage(QWidget):
         card_layout.addWidget(divider)
 
         # Stacked Forms Container
-        self.form_stack = QStackedWidget()
+        self.form_stack = ContentStack()
         self.form_stack.addWidget(self._build_semester_form())   # Index 0
         self.form_stack.addWidget(self._build_batch_form())      # Index 1
         self.form_stack.addWidget(self._build_department_form()) # Index 2
@@ -243,7 +243,7 @@ class DepartmentBatchSetupPage(QWidget):
         t_layout.setSpacing(10)
 
         # Table Control Bar
-        filter_bar = QHBoxLayout()
+        filter_bar = ResponsiveRow()
         filter_bar.setSpacing(8)
 
         view_lbl = QLabel("View Table:")
@@ -282,7 +282,6 @@ class DepartmentBatchSetupPage(QWidget):
         filter_bar.addWidget(dept_filter_lbl)
 
         self.filter_dept_combo = QComboBox()
-        self.filter_dept_combo.setMinimumWidth(170)
         self.filter_dept_combo.currentIndexChanged.connect(self._on_filter_dept_changed)
         filter_bar.addWidget(self.filter_dept_combo)
 
@@ -291,7 +290,6 @@ class DepartmentBatchSetupPage(QWidget):
         filter_bar.addWidget(batch_filter_lbl)
 
         self.filter_batch_combo = QComboBox()
-        self.filter_batch_combo.setMinimumWidth(150)
         self.filter_batch_combo.currentIndexChanged.connect(self._on_filter_batch_changed)
         filter_bar.addWidget(self.filter_batch_combo)
 
@@ -314,7 +312,7 @@ class DepartmentBatchSetupPage(QWidget):
         t_layout.addWidget(self.table, 1)
 
         # Bottom Action Bar
-        btn_bar = QHBoxLayout()
+        btn_bar = ResponsiveRow()
         btn_bar.setSpacing(10)
 
         self.btn_edit_selected = QPushButton("✏️  Edit Selected")
@@ -341,6 +339,7 @@ class DepartmentBatchSetupPage(QWidget):
         t_layout.addLayout(btn_bar)
 
         root_layout.addWidget(table_container, 1)
+        prepare_page(self)
 
     # ──────────────────────────────────────────────────────────────────────────
     # Form Builders
@@ -353,7 +352,7 @@ class DepartmentBatchSetupPage(QWidget):
         vbox.setSpacing(10)
 
         # Row 1: Inputs
-        row1 = QHBoxLayout()
+        row1 = CardLayout(card_width=200)
         row1.setSpacing(14)
 
         # Department
@@ -406,7 +405,7 @@ class DepartmentBatchSetupPage(QWidget):
         vbox.addLayout(row1)
 
         # Row 2: Preview & Buttons
-        row2 = QHBoxLayout()
+        row2 = ResponsiveRow()
         row2.setSpacing(12)
 
         prev_title = QLabel("Semester Preview:")
@@ -440,7 +439,7 @@ class DepartmentBatchSetupPage(QWidget):
         vbox.setSpacing(10)
 
         # Row 1: Inputs
-        row1 = QHBoxLayout()
+        row1 = CardLayout(card_width=200)
         row1.setSpacing(14)
 
         # Department
@@ -493,7 +492,7 @@ class DepartmentBatchSetupPage(QWidget):
         vbox.addLayout(row1)
 
         # Row 2: Preview & Buttons
-        row2 = QHBoxLayout()
+        row2 = ResponsiveRow()
         row2.setSpacing(12)
 
         prev_title = QLabel("Session Preview:")
@@ -527,7 +526,7 @@ class DepartmentBatchSetupPage(QWidget):
         vbox.setSpacing(10)
 
         # Row 1: Inputs
-        row1 = QHBoxLayout()
+        row1 = CardLayout(card_width=200)
         row1.setSpacing(14)
 
         name_box = QVBoxLayout()
@@ -554,7 +553,7 @@ class DepartmentBatchSetupPage(QWidget):
         vbox.addLayout(row1)
 
         # Row 2: Actions
-        row2 = QHBoxLayout()
+        row2 = ResponsiveRow()
         row2.setSpacing(12)
         row2.addStretch()
 

@@ -1,10 +1,29 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView,
+    QComboBox,
+    QDialogButtonBox,
+    QFormLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
 )
 from sqlalchemy.exc import SQLAlchemyError
+
+from responsive_ui import (
+    MEDIUM,
+    ResponsiveDialog as QDialog,
+    ResponsiveRow,
+    CardLayout,
+    prepare_page,
+    scroll_page,
+)
 
 from batch_service import get_batches
 from department_service import get_departments
@@ -47,8 +66,12 @@ class RoutinesPage(QWidget):
         self.teachers = {}
         self.rooms = {}
         self._current_account = get_active_account()
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(30, 30, 30, 30)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        body = QWidget()
+        outer.addWidget(scroll_page(body))
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(15)
         self.title_label = QLabel("Saved Routines")
         self.title_label.setStyleSheet(TITLE_STYLE)
@@ -62,7 +85,7 @@ class RoutinesPage(QWidget):
         layout.addWidget(self.note_label)
 
         # Admin timetable mode & target selector row
-        mode_row = QHBoxLayout()
+        mode_row = ResponsiveRow(breakpoint=MEDIUM)
         mode_row.setSpacing(10)
         self.mode_label = QLabel("View Mode:")
         self.mode_label.setStyleSheet(INFO_STYLE)
@@ -76,14 +99,12 @@ class RoutinesPage(QWidget):
         mode_row.addWidget(self.mode_combo)
 
         self.target_combo = QComboBox()
-        self.target_combo.setMinimumWidth(220)
         mode_row.addWidget(self.target_combo, 1)
 
         self.plan_scope_combo = QComboBox()
-        self.plan_scope_combo.setMinimumWidth(180)
         mode_row.addWidget(self.plan_scope_combo)
         layout.addLayout(mode_row)
-        search_row = QHBoxLayout()
+        search_row = ResponsiveRow()
         search_row.setSpacing(10)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search routine, department, batch or semester...")
@@ -107,7 +128,7 @@ class RoutinesPage(QWidget):
         self.table.itemSelectionChanged.connect(self.update_actions)
         self.table.cellDoubleClicked.connect(lambda _r, _c: self.open_pdf("preview"))
         layout.addWidget(self.table, 1)
-        buttons = QHBoxLayout()
+        buttons = CardLayout(card_width=160)
         buttons.setSpacing(10)
         self.preview_button = QPushButton("👁 Preview")
         self.preview_button.setStyleSheet(PRIMARY_BUTTON_STYLE)
@@ -135,6 +156,7 @@ class RoutinesPage(QWidget):
         self.status.setStyleSheet(INFO_STYLE)
         layout.addWidget(self.status)
         self.set_account(self._current_account)
+        prepare_page(self)
 
     def set_account(self, account) -> None:
         self._current_account = account
@@ -403,7 +425,7 @@ class RoutinesPage(QWidget):
             return
         dialog = QDialog(self)
         dialog.setWindowTitle("Edit Routine Details")
-        dialog.setMinimumWidth(480)
+        dialog.resize(560, 420)
         layout = QVBoxLayout(dialog)
         scope = QLabel(" | ".join(self.row_values(plan)[1:4]))
         scope.setTextFormat(Qt.TextFormat.PlainText)
@@ -1175,6 +1197,8 @@ def build_routine_pdf(snapshot):
 
 
 class RoutinePdfPreview(QDialog):
+    scroll_body = False
+
     def __init__(self, pdf_bytes, routine_name, parent=None):
         super().__init__(parent)
         from PySide6.QtCore import QBuffer, QIODevice
@@ -1186,23 +1210,25 @@ class RoutinePdfPreview(QDialog):
         self.setWindowTitle("Routine Preview & PDF Export")
         self.resize(1150, 780)
         layout = QVBoxLayout(self)
-        toolbar = QHBoxLayout()
+        toolbar = QVBoxLayout()
+        controls = CardLayout(card_width=130, max_columns=4)
         label = QLabel("A4 landscape | Save PDF exports exactly this preview.")
         label.setWordWrap(True)
-        toolbar.addWidget(label, 1)
+        toolbar.addWidget(label)
+        toolbar.addLayout(controls)
         zoom = QComboBox()
         zoom.addItems(["Fit page", "Fit width", "100%", "125%", "150%"])
-        toolbar.addWidget(zoom)
+        controls.addWidget(zoom)
         save_button = QPushButton("Save PDF")
         save_button.setStyleSheet(PRIMARY_BUTTON_STYLE)
         save_button.clicked.connect(self.save_pdf)
-        toolbar.addWidget(save_button)
+        controls.addWidget(save_button)
         print_button = QPushButton("Print")
         print_button.clicked.connect(self.print_pdf)
-        toolbar.addWidget(print_button)
+        controls.addWidget(print_button)
         close_button = QPushButton("Close")
         close_button.clicked.connect(self.reject)
-        toolbar.addWidget(close_button)
+        controls.addWidget(close_button)
         layout.addLayout(toolbar)
 
         self.buffer = QBuffer(self)

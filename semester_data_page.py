@@ -2,7 +2,6 @@ from PySide6.QtWidgets import (
     QWidget,
     QLabel,
     QVBoxLayout,
-    QHBoxLayout,
     QFormLayout,
     QGroupBox,
     QComboBox,
@@ -13,6 +12,8 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QAbstractItemView,
 )
+
+from responsive_ui import ResponsiveRow, prepare_page
 
 from batch_service import get_batches
 from department_service import get_departments
@@ -170,7 +171,7 @@ class SemesterDataPage(QWidget):
 
         layout.addWidget(self.semester_table)
 
-        button_layout = QHBoxLayout()
+        button_layout = ResponsiveRow()
 
         self.edit_button = QPushButton("Edit Selected")
         self.edit_button.clicked.connect(
@@ -190,6 +191,7 @@ class SemesterDataPage(QWidget):
         self.update_code_preview()
         self.load_batches()
         self.load_semesters()
+        prepare_page(self)
 
     def showEvent(self, event):
         super().showEvent(event)

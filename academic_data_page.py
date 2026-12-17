@@ -4,9 +4,9 @@ from PySide6.QtWidgets import (
     QLabel,
     QVBoxLayout,
     QTabWidget,
-    QScrollArea,
-    QFrame,
 )
+
+from responsive_ui import prepare_page, scroll_page
 
 from course_data_page import create_course_data_page
 from course_offering_data_page import (
@@ -38,6 +38,9 @@ class AcademicDataPage(QWidget):
 
         self.tabs = QTabWidget()
         self.tabs.setStyleSheet(TAB_STYLE)
+        self.tabs.setUsesScrollButtons(True)
+        self.tabs.tabBar().setExpanding(False)
+        self.tabs.setElideMode(Qt.TextElideMode.ElideNone)
 
         pages = [
             (
@@ -67,18 +70,12 @@ class AcademicDataPage(QWidget):
         ]
 
         for page, label in pages:
-            scroll = QScrollArea()
-            scroll.setWidgetResizable(True)
-            scroll.setFrameShape(QFrame.Shape.NoFrame)
-            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-            scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-            scroll.setStyleSheet(
-                "QScrollArea { background-color: transparent; border: none; }"
-            )
-            scroll.setWidget(page)
-            self.tabs.addTab(scroll, label)
+            scroll = scroll_page(page)
+            index = self.tabs.addTab(scroll, label)
+            self.tabs.setTabToolTip(index, label.replace("&&", "&"))
 
-        layout.addWidget(self.tabs)
+        layout.addWidget(self.tabs, 1)
+        prepare_page(self)
 
 
 def create_academic_data_page() -> QWidget:

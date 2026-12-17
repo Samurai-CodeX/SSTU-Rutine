@@ -2,7 +2,6 @@ from PySide6.QtWidgets import (
     QWidget,
     QLabel,
     QVBoxLayout,
-    QHBoxLayout,
     QFormLayout,
     QGroupBox,
     QComboBox,
@@ -14,6 +13,8 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QAbstractItemView,
 )
+
+from responsive_ui import ResponsiveRow, prepare_page
 
 from batch_service import get_batches
 from course_offering_service import (
@@ -193,7 +194,7 @@ class CourseOfferingDataPage(QWidget):
 
         layout.addWidget(self.offering_table)
 
-        button_layout = QHBoxLayout()
+        button_layout = ResponsiveRow()
         button_layout.setSpacing(10)
 
         self.edit_button = QPushButton("✏️ Edit Selected")
@@ -219,6 +220,7 @@ class CourseOfferingDataPage(QWidget):
         self.load_semester_options()
         self.load_offerings()
         self.update_requirement_summary()
+        prepare_page(self)
 
     def showEvent(self, event):
         super().showEvent(event)

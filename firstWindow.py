@@ -6,7 +6,7 @@ from PySide6.QtCore import (
     QPropertyAnimation,
     Qt,
 )
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtGui import QFontMetrics, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -16,12 +16,21 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
-    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from responsive_ui import (
+    ContentStack,
+    ElidedLabel,
+    fit_dialog,
+    install_responsive_ui,
+    prepare_page,
+    scroll_page,
+)
+
 from config import APP_NAME, AUTO_LOGIN_DEMO, get_data_dir, get_logo_path
+from profile_photo_widgets import CircularAvatar, account_initials
 from dependency_probe import run_all_probes
 from styles import APP_STYLE, SIDEBAR_STYLE
 from database import init_db
@@ -36,6 +45,7 @@ from teacher_auth_page import create_teacher_auth_page
 class MainWindow(QWidget):
     def __init__(self):
         super().__init__()
+        install_responsive_ui()
         # Ensure per-user data directory exists
         self.data_dir = get_data_dir()
         # Initialize and migrate database schema if needed
@@ -50,17 +60,21 @@ class MainWindow(QWidget):
         if logo_path.exists():
             self.setWindowIcon(QIcon(str(logo_path)))
         self.resize(1120, 720)
-        self.setMinimumSize(960, 580)
+        self.setMinimumSize(720, 480)
         # Animation references — keep animations alive during transitions
         self._page_anim = None
         self._sidebar_anim = None
         self._sidebar_collapsed = False
         self._current_teacher = None
         self._setup_ui()
+        prepare_page(self)
+        QApplication.instance()._responsive_ui.fonts_changed.connect(self._sync_sidebar_width)
+        self._sync_sidebar_width()
+        fit_dialog(self)
 
     def _setup_ui(self):
         # Stacked content area
-        self.pages = QStackedWidget()
+        self.pages = ContentStack()
         self.teacher_auth_page = create_teacher_auth_page(
             auto_login_demo=AUTO_LOGIN_DEMO
         )
@@ -90,6 +104,8 @@ class MainWindow(QWidget):
             )
 
         sidebar = self._create_sidebar()
+        self.teacher_auth_page.profile_image_changed.connect(self._sync_profile_image)
+        self._sync_profile_image(self.teacher_auth_page.profile_image)
 
         main_layout = QHBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
@@ -99,8 +115,6 @@ class MainWindow(QWidget):
 
     def _create_sidebar(self) -> QWidget:
         self.sidebar = QWidget()
-        self.sidebar.setMinimumWidth(204)
-        self.sidebar.setMaximumWidth(204)
         self.sidebar.setStyleSheet(SIDEBAR_STYLE)
 
         layout = QVBoxLayout(self.sidebar)
@@ -229,13 +243,20 @@ class MainWindow(QWidget):
         layout.addStretch()
 
         # Live teacher sign-in indicator
-        self.auth_status_label = QLabel("👤  Not signed in")
-        self.auth_status_label.setWordWrap(True)
+        auth_indicator = QWidget()
+        auth_row = QHBoxLayout(auth_indicator)
+        auth_row.setContentsMargins(0, 0, 0, 0)
+        auth_row.setSpacing(6)
+        self.sidebar_avatar = CircularAvatar(32)
+        self.sidebar_avatar.hide()
+        auth_row.addWidget(self.sidebar_avatar, 0, Qt.AlignmentFlag.AlignCenter)
+        self.auth_status_label = ElidedLabel("👤  Not signed in")
         self.auth_status_label.setStyleSheet(
             "color: #64748b; font-size: 11px; background-color: #0f172a;"
             " border: 1px solid #1e293b; border-radius: 6px; padding: 6px 10px;"
         )
-        layout.addWidget(self.auth_status_label)
+        auth_row.addWidget(self.auth_status_label, 1)
+        layout.addWidget(auth_indicator)
         self.teacher_auth_page.auth_changed.connect(self._update_auth_status)
         self._update_auth_status(
             self.teacher_auth_page.current_session.teacher
@@ -251,12 +272,26 @@ class MainWindow(QWidget):
         )
         layout.addWidget(self._sidebar_version)
 
+        # Navigation remains reachable with large system fonts or short screens.
+        self.sidebar = scroll_page(self.sidebar)
+        self.sidebar.setStyleSheet(SIDEBAR_STYLE)
+        self.sidebar.setFixedWidth(self._expanded_sidebar_width())
         return self.sidebar
+
+    def _expanded_sidebar_width(self):
+        metrics = QFontMetrics(QApplication.font())
+        return max(204, max(metrics.horizontalAdvance(f"{icon}  {text}")
+                            for _, icon, text in self._nav_items_meta) + 56)
+
+    def _sync_sidebar_width(self):
+        if self._sidebar_anim is not None:
+            self._sidebar_anim.stop()
+        self.sidebar.setFixedWidth(68 if self._sidebar_collapsed else self._expanded_sidebar_width())
 
     def toggle_sidebar(self) -> None:
         """Smoothly collapse or expand the navigation sidebar."""
         self._sidebar_collapsed = not self._sidebar_collapsed
-        target_width = 68 if self._sidebar_collapsed else 204
+        target_width = 68 if self._sidebar_collapsed else self._expanded_sidebar_width()
         current_width = self.sidebar.width()
 
         if self._sidebar_anim is not None:
@@ -360,6 +395,11 @@ class MainWindow(QWidget):
 
     def _update_auth_status(self, teacher) -> None:
         self._current_teacher = teacher
+        self.sidebar_avatar.setVisible(teacher is not None)
+        self.auth_status_label.setVisible(not self._sidebar_collapsed or teacher is None)
+        if teacher is not None:
+            self.sidebar_avatar.setText(account_initials(teacher))
+            self.sidebar_avatar.setToolTip(f"{teacher.name} ({teacher.teacher_code}) — {teacher.role}")
         if teacher is None:
             self.auth_status_label.setText(
                 "👤" if self._sidebar_collapsed else "👤  Not signed in"
@@ -404,6 +444,10 @@ class MainWindow(QWidget):
 
         if not self._can_access_page(self.pages.currentIndex()):
             self._navigate_to(0)
+
+    def _sync_profile_image(self, image):
+        self.overview_page.dash_avatar.set_image(image)
+        self.sidebar_avatar.set_image(image)
 
     def _navigate_to(self, page_id: int) -> None:
         """Programmatically select a sidebar button and switch to that page."""

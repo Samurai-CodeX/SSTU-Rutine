@@ -1,7 +1,7 @@
 """Pure-Python login and registration module for teachers.
 
-Uses only the Python standard library (sqlite3, hashlib, hmac, secrets, re,
-dataclasses, datetime, pathlib) with zero third-party dependencies.
+Core authentication uses the Python standard library. Profile-photo updates
+load the app's existing Qt image APIs lazily for validation and normalization.
 """
 
 from __future__ import annotations
@@ -40,6 +40,14 @@ class ValidationError(AuthError):
 ROLE_TEACHER = "Teacher"
 ROLE_ADMIN = "Admin"
 VALID_ROLES = frozenset({ROLE_TEACHER, ROLE_ADMIN})
+
+# Explicit projections keep image BLOBs out of authentication/profile traffic.
+ACCOUNT_FIELDS = (
+    "id", "teacher_code", "name", "email", "department_code", "designation",
+    "is_active", "created_at", "last_login_at", "teacher_id", "role",
+)
+ACCOUNT_COLUMNS = ", ".join(ACCOUNT_FIELDS)
+SESSION_ACCOUNT_COLUMNS = ", ".join(f"a.{field}" for field in ACCOUNT_FIELDS)
 
 
 class RegistrationError(AuthError):
@@ -189,7 +197,8 @@ class TeacherAuthManager:
                         created_at TEXT NOT NULL,
                         last_login_at TEXT,
                         teacher_id INTEGER,
-                        role TEXT NOT NULL DEFAULT 'Teacher'
+                        role TEXT NOT NULL DEFAULT 'Teacher',
+                        profile_image BLOB
                     )
                     """
                 )
@@ -265,7 +274,7 @@ class TeacherAuthManager:
 
     @classmethod
     def _migrate_teacher_accounts(cls, conn: sqlite3.Connection) -> None:
-        """Add nullable teacher_id column if missing and backfill unique matches."""
+        """Idempotently add account columns and backfill unique teacher matches."""
         cols = {
             row[1]
             for row in conn.execute("PRAGMA table_info(teacher_accounts)").fetchall()
@@ -278,6 +287,8 @@ class TeacherAuthManager:
             conn.execute(
                 "ALTER TABLE teacher_accounts ADD COLUMN role TEXT NOT NULL DEFAULT 'Teacher'"
             )
+        if "profile_image" not in cols:
+            conn.execute("ALTER TABLE teacher_accounts ADD COLUMN profile_image BLOB")
 
         if not cls._teachers_table_exists(conn):
             return
@@ -388,7 +399,7 @@ class TeacherAuthManager:
                 )
                 account_id = cursor.lastrowid
             row = conn.execute(
-                "SELECT * FROM teacher_accounts WHERE id = ?",
+                f"SELECT {ACCOUNT_COLUMNS} FROM teacher_accounts WHERE id = ?",
                 (account_id,),
             ).fetchone()
             return self._row_to_account(row)
@@ -473,8 +484,8 @@ class TeacherAuthManager:
         conn = self._connect()
         try:
             row = conn.execute(
-                """
-                SELECT * FROM teacher_accounts
+                f"""
+                SELECT {ACCOUNT_COLUMNS}, password_hash FROM teacher_accounts
                 WHERE email = ? OR teacher_code = ?
                 """,
                 (clean_id.lower(), clean_id.upper()),
@@ -505,7 +516,7 @@ class TeacherAuthManager:
                 )
 
             updated_row = conn.execute(
-                "SELECT * FROM teacher_accounts WHERE id = ?",
+                f"SELECT {ACCOUNT_COLUMNS} FROM teacher_accounts WHERE id = ?",
                 (row["id"],),
             ).fetchone()
 
@@ -528,8 +539,8 @@ class TeacherAuthManager:
         conn = self._connect()
         try:
             row = conn.execute(
-                """
-                SELECT s.created_at AS session_created_at, s.expires_at, a.*
+                f"""
+                SELECT s.created_at AS session_created_at, s.expires_at, {SESSION_ACCOUNT_COLUMNS}
                 FROM teacher_sessions s
                 JOIN teacher_accounts a ON a.id = s.teacher_id
                 WHERE s.token = ?
@@ -600,7 +611,7 @@ class TeacherAuthManager:
         conn = self._connect()
         try:
             row = conn.execute(
-                "SELECT * FROM teacher_accounts WHERE id = ?",
+                "SELECT id, password_hash FROM teacher_accounts WHERE id = ?",
                 (teacher_id,),
             ).fetchone()
             if row is None:
@@ -628,7 +639,7 @@ class TeacherAuthManager:
         conn = self._connect()
         try:
             row = conn.execute(
-                "SELECT * FROM teacher_accounts WHERE id = ?",
+                f"SELECT {ACCOUNT_COLUMNS} FROM teacher_accounts WHERE id = ?",
                 (teacher_id,),
             ).fetchone()
             return self._row_to_account(row) if row is not None else None
@@ -681,7 +692,7 @@ class TeacherAuthManager:
                     ),
                 )
             row = conn.execute(
-                "SELECT * FROM teacher_accounts WHERE id = ?",
+                f"SELECT {ACCOUNT_COLUMNS} FROM teacher_accounts WHERE id = ?",
                 (teacher_id,),
             ).fetchone()
             return self._row_to_account(row)
@@ -689,6 +700,79 @@ class TeacherAuthManager:
             raise RegistrationError(
                 "Another teacher account already uses this teacher code or email."
             ) from exc
+        finally:
+            if self._memory_conn is None:
+                conn.close()
+
+    @staticmethod
+    def _picture_owner(conn: sqlite3.Connection, token: str) -> int:
+        """Resolve ownership from a live session, never from a supplied account ID."""
+        if not isinstance(token, str) or not _TOKEN_RE.fullmatch(token):
+            raise AuthenticationError("Sign in again to manage your profile photo.")
+        row = conn.execute(
+            """SELECT a.id, s.expires_at FROM teacher_sessions s
+               JOIN teacher_accounts a ON a.id = s.teacher_id
+               WHERE s.token = ? AND a.is_active = 1""",
+            (token,),
+        ).fetchone()
+        try:
+            valid = row is not None and datetime.fromisoformat(row["expires_at"]) > _utc_now()
+        except (TypeError, ValueError):
+            valid = False
+        if not valid:
+            raise AuthenticationError("Your session has expired. Sign in again to manage your photo.")
+        return row["id"]
+
+    def get_profile_image(self, token: str) -> Optional[bytes]:
+        """Fetch only the authenticated account's photo, separately from its profile."""
+        conn = self._connect()
+        try:
+            with conn:
+                # One read snapshot keeps session validation and image access together.
+                conn.execute("BEGIN")
+                owner = self._picture_owner(conn, token)
+                value = conn.execute(
+                    "SELECT profile_image FROM teacher_accounts WHERE id = ?", (owner,)
+                ).fetchone()[0]
+                if value is None:
+                    return None
+                return bytes(value) if isinstance(value, (bytes, bytearray, memoryview)) else b""
+        finally:
+            if self._memory_conn is None:
+                conn.close()
+
+    def update_profile_image(self, token: str, image_data: bytes) -> None:
+        """Validate and normalize the image before atomically replacing the owner's BLOB."""
+        conn = self._connect()
+        try:
+            self._picture_owner(conn, token)
+        finally:
+            if self._memory_conn is None:
+                conn.close()
+        # Lazy import keeps ordinary authentication independent of Qt/image loading.
+        from profile_images import ImageValidationError, normalize_profile_image
+
+        try:
+            normalized = normalize_profile_image(image_data)
+        except ImageValidationError as error:
+            raise ValidationError(str(error)) from error
+        self._write_profile_image(token, normalized)
+
+    def remove_profile_image(self, token: str) -> None:
+        self._write_profile_image(token, None)
+
+    def _write_profile_image(self, token: str, data: Optional[bytes]) -> None:
+        conn = self._connect()
+        try:
+            with conn:
+                # Recheck under the write lock: expiry/revocation during decoding
+                # cannot authorize a later write or a different account's picture.
+                conn.execute("BEGIN IMMEDIATE")
+                owner = self._picture_owner(conn, token)
+                conn.execute(
+                    "UPDATE teacher_accounts SET profile_image = ? WHERE id = ?",
+                    (sqlite3.Binary(data) if data is not None else None, owner),
+                )
         finally:
             if self._memory_conn is None:
                 conn.close()

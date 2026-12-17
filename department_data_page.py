@@ -2,7 +2,6 @@ from PySide6.QtWidgets import (
     QWidget,
     QLabel,
     QVBoxLayout,
-    QHBoxLayout,
     QFormLayout,
     QGroupBox,
     QLineEdit,
@@ -20,6 +19,8 @@ from department_service import (
     get_departments,
     update_department,
 )
+from responsive_ui import ResponsiveRow, prepare_page
+
 from styles import (
     CANCEL_BUTTON_STYLE,
     CARD_STYLE,
@@ -80,7 +81,7 @@ class DepartmentDataPage(QWidget):
             self.reset_department_form
         )
 
-        button_row = QHBoxLayout()
+        button_row = ResponsiveRow()
         button_row.addWidget(self.save_department_button)
         button_row.addWidget(self.cancel_button)
         department_form.addRow("", button_row)
@@ -123,7 +124,7 @@ class DepartmentDataPage(QWidget):
 
         layout.addWidget(self.department_table)
 
-        table_button_layout = QHBoxLayout()
+        table_button_layout = ResponsiveRow()
 
         self.edit_department_button = QPushButton("Edit Selected")
         self.edit_department_button.setStyleSheet(CANCEL_BUTTON_STYLE)
@@ -149,6 +150,7 @@ class DepartmentDataPage(QWidget):
         layout.addLayout(table_button_layout)
 
         self.load_departments()
+        prepare_page(self)
 
     def load_departments(self):
         departments = get_departments()

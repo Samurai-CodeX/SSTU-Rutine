@@ -16,6 +16,8 @@ import config  # noqa: E402
 config.DATABASE_PATH = Path(_BOOTSTRAP_DIR.name) / "boot.db"
 config.REMEMBER_TOKEN_PATH = Path(_BOOTSTRAP_DIR.name) / "boot.token"
 config.AUTO_LOGIN_DEMO = False
+# MainWindow's storage probe must use temporary storage as well as its database.
+config.get_data_dir = lambda: Path(_BOOTSTRAP_DIR.name)
 
 from sqlalchemy import create_engine, event  # noqa: E402
 import database  # noqa: E402

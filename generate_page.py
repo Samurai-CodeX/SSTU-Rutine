@@ -1,17 +1,14 @@
 import json
 from datetime import date
 
-from PySide6.QtCore import QEvent, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
-    QBoxLayout,
     QComboBox,
-    QDialog,
     QDialogButtonBox,
     QFrame,
-    QHBoxLayout,
     QFormLayout,
     QGroupBox,
     QHeaderView,
@@ -22,14 +19,24 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
-    QSplitter,
-    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 from sqlalchemy.exc import SQLAlchemyError
+
+from responsive_ui import (
+    WIDE,
+    ResponsiveDialog as QDialog,
+    ResponsiveRow,
+    CardLayout,
+    ContentStack,
+    ElidedLabel,
+    WrappingLabel,
+    prepare_page,
+    scroll_page,
+)
 
 from auto_schedule_service import auto_schedule_routine_plan
 from batch_service import get_batches
@@ -88,39 +95,6 @@ def semester_name(semester):
     return f"{ordinal[year]} Year {ordinal[term]} Semester ({year}-{term})"
 
 
-class _ElidedLabel(QLabel):
-    """QLabel that elides single-line text with '...' while keeping full tooltip."""
-
-    def __init__(self, text: str = "", parent=None):
-        super().__init__(text, parent)
-        self._full_text = text
-        self.setToolTip(text)
-        self.setMinimumWidth(0)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-
-    def setText(self, text: str) -> None:
-        self._full_text = text
-        self.setToolTip(text)
-        self._update_elision()
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self._update_elision()
-
-    def changeEvent(self, event) -> None:
-        super().changeEvent(event)
-        if event.type() == QEvent.Type.FontChange:
-            self._update_elision()
-
-    def _update_elision(self) -> None:
-        avail = max(32, self.width() - 2)
-        metrics = QFontMetrics(self.font())
-        elided = metrics.elidedText(
-            self._full_text, Qt.TextElideMode.ElideRight, avail
-        )
-        super().setText(elided)
-
-
 class DraggableOfferingCard(QFrame):
     def __init__(self, offering_data, parent=None):
         super().__init__(parent)
@@ -158,7 +132,7 @@ class DraggableOfferingCard(QFrame):
         layout.setSpacing(8)
 
         # Top row: course code left, compact Theory/Lab badge right (stacks when narrow)
-        self.top_row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.top_row = ResponsiveRow(breakpoint=0)
         self.top_row.setContentsMargins(0, 0, 0, 0)
         self.top_row.setSpacing(8)
 
@@ -168,7 +142,7 @@ class DraggableOfferingCard(QFrame):
             if short
             else offering_data["course_code"]
         )
-        self.code_lbl = QLabel(code_text)
+        self.code_lbl = WrappingLabel(code_text)
         self.code_lbl.setWordWrap(True)
         self.code_lbl.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
@@ -199,7 +173,7 @@ class DraggableOfferingCard(QFrame):
         layout.addLayout(self.top_row)
 
         # Prominent semibold course title (wraps naturally)
-        self.title_lbl = QLabel(offering_data["course_title"])
+        self.title_lbl = WrappingLabel(offering_data["course_title"])
         self.title_lbl.setWordWrap(True)
         self.title_lbl.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum
@@ -227,7 +201,7 @@ class DraggableOfferingCard(QFrame):
         full_teacher = (
             f"👤 {offering_data['teacher_code']} — {offering_data['teacher_name']}"
         )
-        self.t_lbl = _ElidedLabel(full_teacher)
+        self.t_lbl = ElidedLabel(full_teacher)
         self.t_lbl.setStyleSheet(
             "color: #cbd5e1; font-size: 11px;"
             " background-color: transparent; border: none;"
@@ -235,7 +209,7 @@ class DraggableOfferingCard(QFrame):
         layout.addWidget(self.t_lbl)
 
         # Footer: placement-status pill + optional drag hint (stacks when narrow)
-        self.bottom_row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.bottom_row = ResponsiveRow(breakpoint=0)
         self.bottom_row.setContentsMargins(0, 0, 0, 0)
         self.bottom_row.setSpacing(8)
 
@@ -263,7 +237,7 @@ class DraggableOfferingCard(QFrame):
                 " font-weight: 600; font-size: 11px; padding: 3px 10px;"
             )
         self.status_lbl.setSizePolicy(
-            QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred
         )
         self.bottom_row.addWidget(self.status_lbl, 0, Qt.AlignmentFlag.AlignLeft)
 
@@ -283,44 +257,6 @@ class DraggableOfferingCard(QFrame):
             self.bottom_row.addStretch(1)
 
         layout.addLayout(self.bottom_row)
-
-    def _update_responsive_rows(self) -> None:
-        inner_w = max(0, self.width() - 32)
-        if inner_w <= 0:
-            return
-
-        code_min_w = QFontMetrics(self.code_lbl.font()).horizontalAdvance(
-            self.code_lbl.text()
-        )
-        top_needed = code_min_w + self.cat_badge.sizeHint().width() + 12
-        self.top_row.setDirection(
-            QBoxLayout.Direction.TopToBottom
-            if inner_w < top_needed
-            else QBoxLayout.Direction.LeftToRight
-        )
-
-        if self.drag_hint is not None:
-            bottom_needed = (
-                self.status_lbl.sizeHint().width()
-                + self.drag_hint.sizeHint().width()
-                + 12
-            )
-            self.bottom_row.setDirection(
-                QBoxLayout.Direction.TopToBottom
-                if inner_w < bottom_needed
-                else QBoxLayout.Direction.LeftToRight
-            )
-
-        self.updateGeometry()
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self._update_responsive_rows()
-
-    def changeEvent(self, event) -> None:
-        super().changeEvent(event)
-        if event.type() == QEvent.Type.FontChange:
-            self._update_responsive_rows()
 
     def mousePressEvent(self, event):
         if (
@@ -345,7 +281,7 @@ class DraggableOfferingCard(QFrame):
             return
 
         from PySide6.QtCore import QMimeData
-        from PySide6.QtGui import QDrag, QPixmap
+        from PySide6.QtGui import QDrag
 
         drag = QDrag(self)
         mime = QMimeData()
@@ -359,10 +295,7 @@ class DraggableOfferingCard(QFrame):
         mime.setData("application/x-routine-session", payload)
         drag.setMimeData(mime)
 
-        pixmap = QPixmap(self.size())
-        pixmap.fill(Qt.GlobalColor.transparent)
-        self.render(pixmap)
-        drag.setPixmap(pixmap)
+        drag.setPixmap(self.grab())
         drag.setHotSpot(event.position().toPoint())
 
         drag.exec(Qt.DropAction.CopyAction)
@@ -372,7 +305,7 @@ class DraggableOfferingCard(QFrame):
 class OfferingShelfWidget(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumWidth(200)
+        self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
 
         main_layout = QVBoxLayout(self)
@@ -440,19 +373,20 @@ class OfferingShelfWidget(QWidget):
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
         )
         self.cards_container.setStyleSheet("background-color: transparent;")
-        self.cards_layout = QVBoxLayout(self.cards_container)
+        self.cards_layout = CardLayout(self.cards_container, card_width=240, max_columns=3)
         self.cards_layout.setContentsMargins(0, 0, 2, 0)
         self.cards_layout.setSpacing(8)
-        self.cards_layout.addStretch()
 
         self.scroll.setWidget(self.cards_container)
+        self.scroll.setMinimumHeight(280)
         main_layout.addWidget(self.scroll, 1)
 
     def update_offerings(self, stats: list):
         # Clear existing cards
-        while self.cards_layout.count() > 1:
+        while self.cards_layout.count():
             child = self.cards_layout.takeAt(0)
             if child.widget():
+                child.widget().hide()
                 child.widget().deleteLater()
 
         total_req = sum(item["weekly_sessions"] for item in stats)
@@ -476,9 +410,8 @@ class OfferingShelfWidget(QWidget):
 
         for item in stats:
             card = DraggableOfferingCard(item, self.cards_container)
-            self.cards_layout.insertWidget(
-                self.cards_layout.count() - 1, card
-            )
+            prepare_page(card)
+            self.cards_layout.addWidget(card)
 
 
 class GeneratePage(QWidget):
@@ -499,12 +432,13 @@ class GeneratePage(QWidget):
         title.setStyleSheet(TITLE_STYLE)
         layout.addWidget(title)
 
-        self.pages = QStackedWidget()
+        self.pages = ContentStack()
         self.pages.addWidget(self.create_plan_page())
         self.pages.addWidget(self.create_builder_page())
 
         layout.addWidget(self.pages)
         self.refresh_plans()
+        prepare_page(self)
 
     def create_plan_page(self):
         page = QWidget()
@@ -611,7 +545,7 @@ class GeneratePage(QWidget):
         self.return_draft_button.setStyleSheet(SECONDARY_BUTTON_STYLE)
         self.return_draft_button.clicked.connect(self.return_selected_plan_to_draft)
 
-        actions = QHBoxLayout()
+        actions = CardLayout(card_width=200)
         actions.addWidget(self.open_button)
         actions.addWidget(self.edit_button)
         actions.addWidget(self.publish_button)
@@ -633,7 +567,7 @@ class GeneratePage(QWidget):
             self.update_create_button
         )
 
-        return page
+        return scroll_page(page)
 
     def create_builder_page(self):
         page = QWidget()
@@ -642,7 +576,7 @@ class GeneratePage(QWidget):
         layout.setSpacing(12)
 
         # Top action toolbar
-        top_bar = QHBoxLayout()
+        top_bar = CardLayout(card_width=200)
         back_button = QPushButton("← Back to Routines")
         back_button.setStyleSheet(SECONDARY_BUTTON_STYLE)
         back_button.clicked.connect(self.back_to_plans)
@@ -731,7 +665,7 @@ class GeneratePage(QWidget):
         layout.addLayout(top_bar)
 
         # Routine info banner
-        self.plan_heading = QLabel()
+        self.plan_heading = WrappingLabel()
         self.plan_heading.setTextFormat(Qt.TextFormat.PlainText)
         self.plan_heading.setWordWrap(True)
         self.plan_heading.setStyleSheet("""
@@ -748,7 +682,7 @@ class GeneratePage(QWidget):
         layout.addWidget(self.plan_heading)
 
         # Horizontal Workspace: Grid on Left, Offerings Shelf on Right
-        workspace = QHBoxLayout()
+        workspace = ResponsiveRow(breakpoint=WIDE)
         workspace.setSpacing(14)
 
         # Left column: Grid + Feedback label
@@ -782,7 +716,7 @@ class GeneratePage(QWidget):
         workspace.addWidget(self.shelf, 1)
 
         layout.addLayout(workspace, 1)
-        return page
+        return scroll_page(page, drag_scroll=True)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -991,7 +925,7 @@ class GeneratePage(QWidget):
             return
         dialog = QDialog(self)
         dialog.setWindowTitle("Edit Routine Details")
-        dialog.setMinimumWidth(480)
+        dialog.resize(560, 420)
         layout = QVBoxLayout(dialog)
         scope = QLabel(self.plan_scope_text(plan))
         scope.setTextFormat(Qt.TextFormat.PlainText)

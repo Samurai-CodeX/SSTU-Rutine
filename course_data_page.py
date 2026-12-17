@@ -4,7 +4,6 @@ from PySide6.QtWidgets import (
     QWidget,
     QLabel,
     QVBoxLayout,
-    QHBoxLayout,
     QFormLayout,
     QGroupBox,
     QComboBox,
@@ -26,6 +25,8 @@ from course_service import (
     get_course_short_name,
 )
 from department_service import get_departments
+from responsive_ui import ResponsiveRow, prepare_page
+
 from styles import (
     CARD_STYLE,
     DANGER_BUTTON_STYLE,
@@ -177,7 +178,7 @@ class CourseDataPage(QWidget):
         self.course_table.setSelectionMode(
             QAbstractItemView.SelectionMode.SingleSelection
         )
-        self.course_table.setMinimumHeight(320)
+        self.course_table.setMinimumHeight(220)
         self.course_table.setVerticalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAsNeeded
         )
@@ -206,7 +207,7 @@ class CourseDataPage(QWidget):
 
         layout.addWidget(self.course_table)
 
-        button_layout = QHBoxLayout()
+        button_layout = ResponsiveRow()
         button_layout.setSpacing(10)
 
         self.edit_button = QPushButton("✏️ Edit Selected")
@@ -228,6 +229,7 @@ class CourseDataPage(QWidget):
 
         self.load_departments()
         self.load_courses()
+        prepare_page(self)
 
     def showEvent(self, event):
         super().showEvent(event)
