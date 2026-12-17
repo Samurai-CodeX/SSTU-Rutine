@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
 import re
 import secrets
 import sqlite3
@@ -18,12 +19,14 @@ from typing import Optional
 
 
 DEFAULT_DB_PATH = Path.home() / ".sstu_routine" / "routine.db"
+DEFAULT_TOKEN_PATH = Path.home() / ".sstu_routine" / "session.token"
 PBKDF2_ITERATIONS = 200_000
 SALT_BYTES = 16
 SESSION_TOKEN_BYTES = 32
 
 _EMAIL_RE = re.compile(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$")
 _CODE_RE = re.compile(r"^[A-Z0-9_-]{2,20}$")
+_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
 
 
 class AuthError(Exception):
@@ -516,39 +519,59 @@ class TeacherAuthManager:
             if self._memory_conn is None:
                 conn.close()
 
-    def verify_session(self, token: str) -> Optional[TeacherAccount]:
-        """Return the TeacherAccount for a valid, non-expired session token, else None."""
-        if not token:
+    def get_session(self, token: str) -> Optional[AuthSession]:
+        """Return the AuthSession for a valid, non-expired, active token, else None."""
+        if not isinstance(token, str) or not _TOKEN_RE.match(token.strip()):
             return None
+        clean_token = token.strip()
 
         conn = self._connect()
         try:
             row = conn.execute(
                 """
-                SELECT s.expires_at, a.*
+                SELECT s.created_at AS session_created_at, s.expires_at, a.*
                 FROM teacher_sessions s
                 JOIN teacher_accounts a ON a.id = s.teacher_id
                 WHERE s.token = ?
                 """,
-                (token,),
+                (clean_token,),
             ).fetchone()
 
             if row is None:
                 return None
 
-            expires_at = datetime.fromisoformat(row["expires_at"])
+            try:
+                expires_at = datetime.fromisoformat(row["expires_at"])
+            except (TypeError, ValueError):
+                with conn:
+                    conn.execute(
+                        "DELETE FROM teacher_sessions WHERE token = ?",
+                        (clean_token,),
+                    )
+                return None
+
             if _utc_now() >= expires_at or not row["is_active"]:
                 with conn:
                     conn.execute(
                         "DELETE FROM teacher_sessions WHERE token = ?",
-                        (token,),
+                        (clean_token,),
                     )
                 return None
 
-            return self._row_to_account(row)
+            return AuthSession(
+                token=clean_token,
+                teacher=self._row_to_account(row),
+                created_at=row["session_created_at"],
+                expires_at=row["expires_at"],
+            )
         finally:
             if self._memory_conn is None:
                 conn.close()
+
+    def verify_session(self, token: str) -> Optional[TeacherAccount]:
+        """Return the TeacherAccount for a valid, non-expired session token, else None."""
+        session = self.get_session(token)
+        return session.teacher if session is not None else None
 
     def logout(self, token: str) -> bool:
         """Invalidate a session token. Returns True if a session was removed."""
@@ -737,3 +760,55 @@ def require_teacher_timetable_access(
     if acc.teacher_id is None or acc.teacher_id != teacher_id:
         raise AuthorizationError("Teachers may only export their own timetable.")
     return acc
+
+
+# ── Opaque Remember-Me Token Storage (0600 file permissions) ──────────────
+def save_remembered_token(
+    token: str,
+    token_path: str | Path = DEFAULT_TOKEN_PATH,
+) -> None:
+    """Persist only an opaque session token with 0600 owner-only permissions."""
+    clean_token = token.strip()
+    if not _TOKEN_RE.match(clean_token):
+        raise ValidationError("Invalid session token format.")
+
+    path = Path(token_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, clean_token.encode("utf-8"))
+    finally:
+        os.close(fd)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def load_remembered_token(
+    token_path: str | Path = DEFAULT_TOKEN_PATH,
+) -> Optional[str]:
+    """Load and validate an opaque session token from disk; return None if missing/malformed."""
+    path = Path(token_path)
+    if not path.exists() or not path.is_file():
+        return None
+    try:
+        if path.stat().st_size > 256:
+            return None
+        raw = path.read_text(encoding="utf-8", errors="strict").strip()
+    except OSError:
+        return None
+    if not _TOKEN_RE.match(raw):
+        return None
+    return raw
+
+
+def clear_remembered_token(
+    token_path: str | Path = DEFAULT_TOKEN_PATH,
+) -> None:
+    """Remove any persisted remembered session token."""
+    path = Path(token_path)
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass

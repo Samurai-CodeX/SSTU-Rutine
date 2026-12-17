@@ -5,10 +5,13 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
 from database import SessionLocal
-from models import Batch, RoutineEntry, RoutinePlan, Semester
+from models import Batch, Room, RoutineEntry, RoutinePlan, Semester, Teacher
 from teacher_auth import require_admin
 
 
+STATUS_DRAFT = "Draft"
+STATUS_PUBLISHED = "Published"
+VALID_PLAN_STATUSES = frozenset({STATUS_DRAFT, STATUS_PUBLISHED})
 SESSION_PATTERN = re.compile(r"^(\d{4})-(\d{4})$")
 
 
@@ -230,3 +233,138 @@ def delete_routine_plan(plan_id):
             raise ValueError(
                 "This routine could not be deleted."
             ) from error
+
+
+def validate_plan_for_publish(session, plan: RoutinePlan) -> None:
+    """Validate teacher, room, and batch conflicts within the plan and against
+    other Published plans in the same academic session before publishing.
+    """
+    from routine_entry_service import describe_entry
+
+    if plan.semester_id is None:
+        raise ValueError(
+            "Assign this routine to a valid Batch/Semester before publishing."
+        )
+
+    semester = session.get(Semester, plan.semester_id)
+    batch = session.get(Batch, semester.batch_id) if semester else None
+    if semester is None or batch is None or batch.department_id != plan.department_id:
+        raise ValueError(
+            "Routine Batch/Semester is invalid for the selected Department."
+        )
+
+    plan_entries = list(
+        session.scalars(
+            select(RoutineEntry).where(RoutineEntry.routine_plan_id == plan.id)
+        ).all()
+    )
+    if not plan_entries:
+        raise ValueError(
+            "Add at least one scheduled class before publishing this routine."
+        )
+
+    semester_batch_ids = dict(
+        session.execute(select(Semester.id, Semester.batch_id)).all()
+    )
+    teachers = {t.id: t for t in session.scalars(select(Teacher)).all()}
+    rooms = {r.id: r for r in session.scalars(select(Room)).all()}
+
+    def _check_pair(entry_a: RoutineEntry, entry_b: RoutineEntry) -> None:
+        if entry_a.day_of_week != entry_b.day_of_week:
+            return
+        if not (
+            entry_a.start_time < entry_b.end_time
+            and entry_a.end_time > entry_b.start_time
+        ):
+            return
+
+        batch_a = semester_batch_ids.get(entry_a.semester_id)
+        batch_b = semester_batch_ids.get(entry_b.semester_id)
+
+        if batch_a is not None and batch_a == batch_b:
+            raise ValueError(
+                "This Batch already has a conflicting class.\n\n"
+                + describe_entry(session, entry_b)
+            )
+
+        if entry_a.teacher_id == entry_b.teacher_id:
+            teacher = teachers.get(entry_a.teacher_id)
+            t_code = teacher.code if teacher else f"ID {entry_a.teacher_id}"
+            raise ValueError(
+                f"Teacher {t_code} is already assigned.\n\n"
+                + describe_entry(session, entry_b)
+            )
+
+        if (
+            entry_a.room_id is not None
+            and entry_b.room_id is not None
+            and entry_a.room_id == entry_b.room_id
+        ):
+            room = rooms.get(entry_a.room_id)
+            r_name = room.room_name if room else f"ID {entry_a.room_id}"
+            raise ValueError(
+                f"Room {r_name} is already assigned.\n\n"
+                + describe_entry(session, entry_b)
+            )
+
+    # 1. Within-plan conflicts
+    for idx, entry_a in enumerate(plan_entries):
+        for entry_b in plan_entries[idx + 1:]:
+            _check_pair(entry_a, entry_b)
+
+    # 2. Cross-plan conflicts against other Published plans in the same scope
+    other_published_ids = list(
+        session.scalars(
+            select(RoutinePlan.id).where(
+                RoutinePlan.id != plan.id,
+                RoutinePlan.status == STATUS_PUBLISHED,
+                RoutinePlan.academic_session == plan.academic_session,
+            )
+        ).all()
+    )
+    if not other_published_ids:
+        return
+
+    other_entries = list(
+        session.scalars(
+            select(RoutineEntry).where(
+                RoutineEntry.routine_plan_id.in_(other_published_ids)
+            )
+        ).all()
+    )
+    for entry in plan_entries:
+        for other in other_entries:
+            _check_pair(entry, other)
+
+
+def publish_routine_plan(plan_id: int) -> None:
+    """Validate conflicts and publish a Draft routine plan."""
+    require_admin()
+    with SessionLocal() as session:
+        session.execute(text("BEGIN IMMEDIATE"))
+        plan = session.get(RoutinePlan, plan_id)
+        if plan is None:
+            raise ValueError("This routine no longer exists.")
+        if plan.status == STATUS_PUBLISHED:
+            return
+
+        validate_plan_for_publish(session, plan)
+        plan.status = STATUS_PUBLISHED
+        plan.updated_at = datetime.now()
+        session.commit()
+
+
+def return_routine_plan_to_draft(plan_id: int) -> None:
+    """Explicitly return a Published routine plan back to Draft for editing."""
+    require_admin()
+    with SessionLocal() as session:
+        session.execute(text("BEGIN IMMEDIATE"))
+        plan = session.get(RoutinePlan, plan_id)
+        if plan is None:
+            raise ValueError("This routine no longer exists.")
+        if plan.status == STATUS_DRAFT:
+            return
+
+        plan.status = STATUS_DRAFT
+        plan.updated_at = datetime.now()
+        session.commit()

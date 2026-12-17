@@ -8,9 +8,17 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from batch_service import get_batches
 from department_service import get_departments
+from room_service import get_rooms
 from semester_service import get_semesters
+from teacher_service import get_teachers
 from routine_entry_service import WORKING_DAYS, get_routine_entries
-from routine_plan_service import get_routine_plans, update_routine_plan, delete_routine_plan
+from routine_plan_service import (
+    delete_routine_plan,
+    get_routine_plans,
+    publish_routine_plan,
+    return_routine_plan_to_draft,
+    update_routine_plan,
+)
 from styles import PRIMARY_BUTTON_STYLE, SECONDARY_BUTTON_STYLE, DANGER_BUTTON_STYLE, TABLE_STYLE, TITLE_STYLE
 from teacher_auth import (
     ROLE_ADMIN,
@@ -36,6 +44,8 @@ class RoutinesPage(QWidget):
         self.departments = {}
         self.batches = {}
         self.semesters = {}
+        self.teachers = {}
+        self.rooms = {}
         self._current_account = get_active_account()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(30, 30, 30, 30)
@@ -50,6 +60,29 @@ class RoutinesPage(QWidget):
         self.note_label.setWordWrap(True)
         self.note_label.setStyleSheet(INFO_STYLE)
         layout.addWidget(self.note_label)
+
+        # Admin timetable mode & target selector row
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(10)
+        self.mode_label = QLabel("View Mode:")
+        self.mode_label.setStyleSheet(INFO_STYLE)
+        mode_row.addWidget(self.mode_label)
+
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItem("📋 Batch / Plan Routine", "plan")
+        self.mode_combo.addItem("👩‍🏫 Teacher-wise Timetable", "teacher")
+        self.mode_combo.addItem("🏫 Room-wise Timetable", "room")
+        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
+        mode_row.addWidget(self.mode_combo)
+
+        self.target_combo = QComboBox()
+        self.target_combo.setMinimumWidth(220)
+        mode_row.addWidget(self.target_combo, 1)
+
+        self.plan_scope_combo = QComboBox()
+        self.plan_scope_combo.setMinimumWidth(180)
+        mode_row.addWidget(self.plan_scope_combo)
+        layout.addLayout(mode_row)
         search_row = QHBoxLayout()
         search_row.setSpacing(10)
         self.search = QLineEdit()
@@ -106,17 +139,17 @@ class RoutinesPage(QWidget):
     def set_account(self, account) -> None:
         self._current_account = account
         is_admin = account is not None and account.role == ROLE_ADMIN
-        self.search.setVisible(is_admin)
-        self.refresh_button.setVisible(is_admin)
-        self.table.setVisible(is_admin)
-        self.edit_button.setVisible(is_admin)
-        self.delete_button.setVisible(is_admin)
+        self.mode_label.setVisible(is_admin)
+        self.mode_combo.setVisible(is_admin)
+        if not is_admin:
+            self.mode_combo.setCurrentIndex(0)
+        self._sync_mode_visibility()
 
         if is_admin:
-            self.title_label.setText("Saved Routines")
+            self.title_label.setText("Saved Routines & Timetables")
             self.note_label.setText(
-                "Select a routine to preview, print or save a PDF. "
-                "To change its classes, open the same routine from Generate."
+                "View Batch/Plan routines, Teacher-wise timetables, or Room-wise timetables "
+                "to preview, print, or export A4 PDFs."
             )
             self.preview_button.setText("👁 Preview")
             self.refresh_routines()
@@ -124,7 +157,7 @@ class RoutinesPage(QWidget):
             self.title_label.setText("My Timetable Export")
             if account.teacher_id is not None:
                 self.note_label.setText(
-                    f"Export your personal weekly timetable for {account.name} ({account.teacher_code})."
+                    f"Export your personal published weekly timetable for {account.name} ({account.teacher_code})."
                 )
             else:
                 self.note_label.setText(
@@ -136,6 +169,57 @@ class RoutinesPage(QWidget):
             self.title_label.setText("Saved Routines")
             self.note_label.setText("Sign in to export your timetable.")
             self.update_actions()
+
+    def _sync_mode_visibility(self) -> None:
+        is_admin = self._current_account is not None and self._current_account.role == ROLE_ADMIN
+        mode = self.mode_combo.currentData() if is_admin else "plan"
+        is_plan_mode = is_admin and mode == "plan"
+        is_agg_mode = is_admin and mode in ("teacher", "room")
+
+        self.search.setVisible(is_plan_mode)
+        self.refresh_button.setVisible(is_plan_mode)
+        self.table.setVisible(is_plan_mode)
+        self.edit_button.setVisible(is_plan_mode)
+        self.delete_button.setVisible(is_plan_mode)
+        self.target_combo.setVisible(is_agg_mode)
+        self.plan_scope_combo.setVisible(is_agg_mode)
+
+    def _on_mode_changed(self) -> None:
+        self._sync_mode_visibility()
+        self._populate_target_combos()
+        self.update_actions()
+
+    def _populate_target_combos(self) -> None:
+        mode = self.mode_combo.currentData()
+        self.target_combo.blockSignals(True)
+        self.target_combo.clear()
+        if mode == "teacher":
+            for t in self.teachers.values():
+                dept = self.departments.get(t.department_id)
+                d_code = dept.code if dept else ""
+                self.target_combo.addItem(f"{t.code} — {t.name} ({d_code})", t.id)
+        elif mode == "room":
+            for r in self.rooms.values():
+                self.target_combo.addItem(
+                    f"{r.building_name} — {r.room_name} ({r.room_type})", r.id
+                )
+        self.target_combo.blockSignals(False)
+
+        self.plan_scope_combo.blockSignals(True)
+        self.plan_scope_combo.clear()
+        self.plan_scope_combo.addItem("All Plans", "ALL")
+        self.plan_scope_combo.addItem("Published Plans Only", "PUBLISHED")
+        for p in self.plans.values():
+            self.plan_scope_combo.addItem(f"Plan: {p.name} [{p.status}]", p.id)
+        self.plan_scope_combo.blockSignals(False)
+
+    def _selected_plan_ids_for_admin(self) -> list[int] | None:
+        scope = self.plan_scope_combo.currentData()
+        if scope == "ALL" or scope is None:
+            return None
+        if scope == "PUBLISHED":
+            return [p.id for p in self.plans.values() if p.status == "Published"]
+        return [int(scope)]
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -157,6 +241,8 @@ class RoutinesPage(QWidget):
             batches = {item.id: item for item in get_batches()}
             semesters = {item.id: item for item in get_semesters()}
             plans = {item.id: item for item in get_routine_plans()}
+            teachers = {item.id: item for item in get_teachers()}
+            rooms = {item.id: item for item in get_rooms()}
         except SQLAlchemyError as error:
             self.plans = {}
             self.render_list()
@@ -164,6 +250,8 @@ class RoutinesPage(QWidget):
             return False
         self.departments, self.batches = departments, batches
         self.semesters, self.plans = semesters, plans
+        self.teachers, self.rooms = teachers, rooms
+        self._populate_target_combos()
         self.render_list()
         return True
 
@@ -188,7 +276,20 @@ class RoutinesPage(QWidget):
         self.table.setCurrentCell(-1, -1)
         for row, (plan, values) in enumerate(rows):
             for column, value in enumerate(values):
-                item = QTableWidgetItem(value)
+                display_val = (
+                    ("🟢 Published" if value == "Published" else "📝 Draft")
+                    if column == 6
+                    else value
+                )
+                item = QTableWidgetItem(display_val)
+                if column == 6:
+                    from PySide6.QtGui import QColor
+                    if value == "Published":
+                        item.setBackground(QColor("#064e3b"))
+                        item.setForeground(QColor("#6ee7b7"))
+                    else:
+                        item.setBackground(QColor("#292012"))
+                        item.setForeground(QColor("#fbbf24"))
                 item.setData(Qt.ItemDataRole.UserRole, plan.id)
                 self.table.setItem(row, column, item)
             if plan.id == selected_id:
@@ -204,6 +305,15 @@ class RoutinesPage(QWidget):
             can_teacher_export = acc is not None and acc.teacher_id is not None
             for button in (self.preview_button, self.print_button, self.pdf_button):
                 button.setEnabled(can_teacher_export)
+            self.edit_button.setEnabled(False)
+            self.delete_button.setEnabled(False)
+            return
+
+        mode = self.mode_combo.currentData()
+        if mode in ("teacher", "room"):
+            can_export = self.target_combo.currentData() is not None
+            for button in (self.preview_button, self.print_button, self.pdf_button):
+                button.setEnabled(can_export)
             self.edit_button.setEnabled(False)
             self.delete_button.setEnabled(False)
             return
@@ -238,10 +348,26 @@ class RoutinesPage(QWidget):
         dialog = None
         try:
             if is_admin:
-                plan = self.current_plan()
-                if plan is None:
-                    return
-                snapshot = routine_pdf_snapshot(plan.id)
+                mode = self.mode_combo.currentData()
+                if mode == "teacher":
+                    t_id = self.target_combo.currentData()
+                    if t_id is None:
+                        return
+                    snapshot = teacher_pdf_snapshot(
+                        t_id, plan_ids=self._selected_plan_ids_for_admin()
+                    )
+                elif mode == "room":
+                    r_id = self.target_combo.currentData()
+                    if r_id is None:
+                        return
+                    snapshot = room_pdf_snapshot(
+                        r_id, plan_ids=self._selected_plan_ids_for_admin()
+                    )
+                else:
+                    plan = self.current_plan()
+                    if plan is None:
+                        return
+                    snapshot = routine_pdf_snapshot(plan.id)
             else:
                 if acc is None or acc.teacher_id is None:
                     QMessageBox.warning(
@@ -411,6 +537,8 @@ def routine_pdf_snapshot(plan_id):
                 "short_name": short_name,
                 "teacher": teacher.code,
                 "room": room_text,
+                "offering_id": entry.course_offering_id,
+                "is_lab": course.course_category == "Lab",
             }
             legend[(course.id, teacher.id)] = (
                 course.full_code, course.display_code, course.title,
@@ -433,14 +561,14 @@ def routine_pdf_snapshot(plan_id):
         }
 
 
-def teacher_pdf_snapshot(teacher_id: int):
-    """Read a teacher's own weekly timetable snapshot for PDF export."""
-    require_teacher_timetable_access(teacher_id)
+def teacher_pdf_snapshot(teacher_id: int, plan_ids: list[int] | None = None):
+    """Read a teacher's weekly timetable snapshot aggregated across permitted plans."""
+    acc = require_teacher_timetable_access(teacher_id)
     from sqlalchemy import select, text
     from database import SessionLocal
     from models import (
-        Course, CourseOffering, Department, Room,
-        RoutineEntry, Teacher,
+        Batch, Course, CourseOffering, Department, Room,
+        RoutineEntry, RoutinePlan, Semester, Teacher,
     )
     from routine_entry_service import _timing
     from course_service import get_course_short_name
@@ -452,44 +580,83 @@ def teacher_pdf_snapshot(teacher_id: int):
             raise ValueError(f"Teacher ID {teacher_id} was not found.")
         department = session.get(Department, teacher.department_id)
         slots, short_break, lunch_start, lunch_end = _timing(session)
-        entries = session.scalars(
-            select(RoutineEntry).where(RoutineEntry.teacher_id == teacher_id)
-        ).all()
+        slot_map = {slot.number: slot for slot in slots}
+
+        stmt = (
+            select(RoutineEntry, RoutinePlan)
+            .join(RoutinePlan, RoutinePlan.id == RoutineEntry.routine_plan_id)
+            .where(RoutineEntry.teacher_id == teacher_id)
+        )
+        if acc.role != ROLE_ADMIN:
+            stmt = stmt.where(RoutinePlan.status == "Published")
+        elif plan_ids is not None:
+            if not plan_ids:
+                stmt = stmt.where(RoutinePlan.id == -1)
+            else:
+                stmt = stmt.where(RoutinePlan.id.in_(plan_ids))
+
+        rows = session.execute(stmt).all()
 
         cells = {}
         legend = {}
         unassigned = 0
-        for entry in entries:
-            if entry.day_of_week not in WORKING_DAYS:
-                continue
+        sessions_seen = set()
+        for entry, plan in rows:
+            slot = slot_map.get(entry.slot_number)
+            if (
+                slot is None
+                or slot.start_time != entry.start_time
+                or slot.end_time != entry.end_time
+                or entry.day_of_week not in WORKING_DAYS
+            ):
+                raise ValueError(
+                    "Saved class times differ from Schedule Settings. Restore the original "
+                    "settings before previewing or exporting this timetable."
+                )
             offering = session.get(CourseOffering, entry.course_offering_id)
             course = session.get(Course, offering.course_id) if offering else None
             room = session.get(Room, entry.room_id) if entry.room_id else None
+            semester = session.get(Semester, entry.semester_id)
+            batch = session.get(Batch, semester.batch_id) if semester else None
             if course is None:
                 continue
+            sessions_seen.add(plan.academic_session)
             code = course.full_code or course.display_code
             short_name = get_course_short_name(course, course.title)
-            room_text = f"{room.building_name} / {room.room_name}" if room else "Room not assigned"
+            room_base = f"{room.building_name} / {room.room_name}" if room else "Room not assigned"
+            batch_tag = f"{batch.name}" if batch else plan.name
             unassigned += room is None
             key = (entry.day_of_week, entry.slot_number)
+            if key in cells:
+                raise ValueError(
+                    f"Teacher {teacher.code} has overlapping classes on "
+                    f"{entry.day_of_week} Slot {entry.slot_number}."
+                )
             cells[key] = {
                 "code": code,
                 "short_name": short_name,
-                "teacher": teacher.code,
-                "room": room_text,
+                "teacher": batch_tag,
+                "room": room_base,
+                "offering_id": entry.course_offering_id,
+                "is_lab": course.course_category == "Lab",
             }
             legend[(course.id, teacher.id)] = (
                 course.full_code, course.display_code, course.title,
                 teacher.code, teacher.name, short_name,
             )
 
+        session_label = (
+            next(iter(sessions_seen))
+            if len(sessions_seen) == 1
+            else ("Multiple" if sessions_seen else "Current")
+        )
         return {
             "name": f"{teacher.name} ({teacher.code}) — Timetable",
             "department": f"{department.code} - {department.name}" if department else "All Departments",
             "batch": teacher.designation or "Faculty",
-            "semester": "Weekly Personal Timetable",
-            "academic_session": "Current",
-            "status": "Active",
+            "semester": "Published Timetable" if acc.role != ROLE_ADMIN else "Teacher Timetable",
+            "academic_session": session_label,
+            "status": "Published" if acc.role != ROLE_ADMIN else "Active",
             "slots": list(slots),
             "short_break": short_break,
             "lunch_start": lunch_start,
@@ -498,6 +665,142 @@ def teacher_pdf_snapshot(teacher_id: int):
             "legend": sorted(legend.values(), key=lambda row: (row[0], row[3])),
             "unassigned": unassigned,
         }
+
+
+def room_pdf_snapshot(room_id: int, plan_ids: list[int] | None = None):
+    """Read a room's weekly timetable snapshot aggregated across selected plans."""
+    require_admin()
+    from sqlalchemy import select, text
+    from database import SessionLocal
+    from models import (
+        Batch, Course, CourseOffering, Department, Room,
+        RoutineEntry, RoutinePlan, Semester, Teacher,
+    )
+    from routine_entry_service import _timing
+    from course_service import get_course_short_name
+
+    with SessionLocal() as session:
+        session.execute(text("BEGIN"))
+        room = session.get(Room, room_id)
+        if room is None:
+            raise ValueError(f"Room ID {room_id} was not found.")
+        department = (
+            session.get(Department, room.department_id)
+            if room.department_id is not None
+            else None
+        )
+        slots, short_break, lunch_start, lunch_end = _timing(session)
+        slot_map = {slot.number: slot for slot in slots}
+
+        stmt = (
+            select(RoutineEntry, RoutinePlan)
+            .join(RoutinePlan, RoutinePlan.id == RoutineEntry.routine_plan_id)
+            .where(RoutineEntry.room_id == room_id)
+        )
+        if plan_ids is not None:
+            if not plan_ids:
+                stmt = stmt.where(RoutinePlan.id == -1)
+            else:
+                stmt = stmt.where(RoutinePlan.id.in_(plan_ids))
+
+        rows = session.execute(stmt).all()
+
+        cells = {}
+        legend = {}
+        sessions_seen = set()
+        for entry, plan in rows:
+            slot = slot_map.get(entry.slot_number)
+            if (
+                slot is None
+                or slot.start_time != entry.start_time
+                or slot.end_time != entry.end_time
+                or entry.day_of_week not in WORKING_DAYS
+            ):
+                raise ValueError(
+                    "Saved class times differ from Schedule Settings. Restore the original "
+                    "settings before previewing or exporting this room timetable."
+                )
+            offering = session.get(CourseOffering, entry.course_offering_id)
+            course = session.get(Course, offering.course_id) if offering else None
+            teacher = session.get(Teacher, entry.teacher_id)
+            semester = session.get(Semester, entry.semester_id)
+            batch = session.get(Batch, semester.batch_id) if semester else None
+            if course is None or teacher is None:
+                continue
+            sessions_seen.add(plan.academic_session)
+            code = course.full_code or course.display_code
+            short_name = get_course_short_name(course, course.title)
+            batch_tag = f"{batch.name}" if batch else plan.name
+            key = (entry.day_of_week, entry.slot_number)
+            if key in cells:
+                raise ValueError(
+                    f"Room {room.room_name} has overlapping classes on "
+                    f"{entry.day_of_week} Slot {entry.slot_number}."
+                )
+            cells[key] = {
+                "code": code,
+                "short_name": short_name,
+                "teacher": teacher.code,
+                "room": batch_tag,
+                "offering_id": entry.course_offering_id,
+                "is_lab": course.course_category == "Lab",
+            }
+            legend[(course.id, teacher.id)] = (
+                course.full_code, course.display_code, course.title,
+                teacher.code, teacher.name, short_name,
+            )
+
+        session_label = (
+            next(iter(sessions_seen))
+            if len(sessions_seen) == 1
+            else ("Multiple" if sessions_seen else "Current")
+        )
+        return {
+            "name": f"{room.building_name} — {room.room_name} Timetable",
+            "department": f"{department.code} - {department.name}" if department else "Shared / Central",
+            "batch": room.room_type,
+            "semester": "Room Weekly Timetable",
+            "academic_session": session_label,
+            "status": "Active",
+            "slots": list(slots),
+            "short_break": short_break,
+            "lunch_start": lunch_start,
+            "lunch_end": lunch_end,
+            "cells": cells,
+            "legend": sorted(legend.values(), key=lambda row: (row[0], row[3])),
+            "unassigned": 0,
+        }
+
+
+def _render_light_logo_png_bytes(size: int = 96) -> bytes | None:
+    """Render the light-mode SSTU Prohor SVG logo to PNG bytes for ReportLab."""
+    from config import get_logo_path
+
+    logo_path = get_logo_path("light")
+    if not logo_path.exists():
+        return None
+    try:
+        from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+        from PySide6.QtGui import QImage, QPainter
+        from PySide6.QtSvg import QSvgRenderer
+
+        renderer = QSvgRenderer(str(logo_path))
+        if not renderer.isValid():
+            return None
+        image = QImage(size, size, QImage.Format.Format_ARGB32)
+        image.fill(0)
+        painter = QPainter(image)
+        renderer.render(painter)
+        painter.end()
+
+        byte_array = QByteArray()
+        buffer = QBuffer(byte_array)
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        image.save(buffer, "PNG")
+        buffer.close()
+        return bytes(byte_array)
+    except Exception:
+        return None
 
 
 def build_routine_pdf(snapshot):
@@ -529,7 +832,12 @@ def build_routine_pdf(snapshot):
     text_values = [APP_NAME] + [snapshot[key] for key in (
         "name", "department", "batch", "semester", "academic_session", "status"
     )]
-    text_values += [value for cell in snapshot["cells"].values() for value in cell.values()]
+    text_values += [
+        value
+        for cell in snapshot["cells"].values()
+        for value in cell.values()
+        if isinstance(value, str)
+    ]
     text_values += [value for row in snapshot["legend"] for value in row]
     supported = pdfmetrics.getFont("RoutineVera").face.charToGlyph
     unsupported = sorted({char for value in text_values for char in str(value)
@@ -705,6 +1013,39 @@ def build_routine_pdf(snapshot):
             ("LINEBEFORE", (column, 0), (column, -1), 0.8, border_dark),
             ("LINEAFTER",  (column, 0), (column, -1), 0.8, border_dark),
         ]
+
+    # Merge consecutive Lab slots on the same day (without crossing lunch)
+    lab_bg = colors.HexColor("#e0f2fe")
+    for row_idx, day in enumerate(WORKING_DAYS, start=1):
+        col_idx = 1
+        while col_idx <= len(columns):
+            _, kind, slot = columns[col_idx - 1]
+            if kind == "lunch" or slot is None:
+                col_idx += 1
+                continue
+            cell = snapshot["cells"].get((day, slot.number))
+            if cell and cell.get("is_lab") and cell.get("offering_id") is not None:
+                span_end = col_idx
+                while span_end + 1 <= len(columns):
+                    _, next_kind, next_slot = columns[span_end]
+                    if next_kind == "lunch" or next_slot is None:
+                        break
+                    next_cell = snapshot["cells"].get((day, next_slot.number))
+                    if (
+                        next_cell
+                        and next_cell.get("is_lab")
+                        and next_cell.get("offering_id") == cell.get("offering_id")
+                    ):
+                        span_end += 1
+                    else:
+                        break
+                table_commands.append(("BACKGROUND", (col_idx, row_idx), (span_end, row_idx), lab_bg))
+                if span_end > col_idx:
+                    table_commands.append(("SPAN", (col_idx, row_idx), (span_end, row_idx)))
+                col_idx = span_end + 1
+            else:
+                col_idx += 1
+
     routine_table.setStyle(TableStyle(table_commands))
     story.append(routine_table)
 
@@ -788,6 +1129,8 @@ def build_routine_pdf(snapshot):
         legend_table.setStyle(TableStyle(legend_commands))
         story.append(legend_table)
 
+    light_logo_png = _render_light_logo_png_bytes()
+
     def on_page(canvas, doc):
         canvas.saveState()
 
@@ -803,6 +1146,18 @@ def build_routine_pdf(snapshot):
         canvas.setStrokeColor(border)
         canvas.setLineWidth(0.6)
         canvas.line(0, height - 46, width, height - 46)
+
+        if light_logo_png is not None:
+            from reportlab.lib.utils import ImageReader
+            canvas.drawImage(
+                ImageReader(BytesIO(light_logo_png)),
+                26,
+                height - 43,
+                width=28,
+                height=28,
+                mask="auto",
+                preserveAspectRatio=True,
+            )
 
         # Footer rule + text
         canvas.setStrokeColor(border)

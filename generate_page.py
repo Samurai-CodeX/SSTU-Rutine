@@ -1,11 +1,12 @@
 import json
 from datetime import date
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QColor, QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QBoxLayout,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSplitter,
     QStackedWidget,
     QTableWidget,
@@ -41,9 +43,11 @@ from teacher_service import get_teachers
 from routine_plan_service import (
     bind_routine_plan,
     create_routine_plan,
-    get_routine_plans,
-    update_routine_plan,
     delete_routine_plan,
+    get_routine_plans,
+    publish_routine_plan,
+    return_routine_plan_to_draft,
+    update_routine_plan,
 )
 from routine_entry_service import (
     WORKING_DAYS,
@@ -84,6 +88,39 @@ def semester_name(semester):
     return f"{ordinal[year]} Year {ordinal[term]} Semester ({year}-{term})"
 
 
+class _ElidedLabel(QLabel):
+    """QLabel that elides single-line text with '...' while keeping full tooltip."""
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self._full_text = text
+        self.setToolTip(text)
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+
+    def setText(self, text: str) -> None:
+        self._full_text = text
+        self.setToolTip(text)
+        self._update_elision()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._update_elision()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.FontChange:
+            self._update_elision()
+
+    def _update_elision(self) -> None:
+        avail = max(32, self.width() - 2)
+        metrics = QFontMetrics(self.font())
+        elided = metrics.elidedText(
+            self._full_text, Qt.TextElideMode.ElideRight, avail
+        )
+        super().setText(elided)
+
+
 class DraggableOfferingCard(QFrame):
     def __init__(self, offering_data, parent=None):
         super().__init__(parent)
@@ -91,25 +128,23 @@ class DraggableOfferingCard(QFrame):
         self.drag_start_pos = None
 
         self.setObjectName("offeringCard")
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        self.setMinimumWidth(0)
         is_lab = offering_data["course_category"] == "Lab"
         is_done = offering_data["remaining_sessions"] == 0
 
-        border_color = (
-            "#10b981" if is_done else ("#06b6d4" if is_lab else "#6366f1")
+        left_accent = (
+            "border-left: 3px solid #10b981;" if is_done else ""
         )
-        bg_color = (
-            "#064e3b" if is_done else ("#082f49" if is_lab else "#1e1b4b")
-        )
-
         self.setStyleSheet(f"""
             QFrame#offeringCard {{
-                background-color: {bg_color};
-                border: 1px solid {border_color};
-                border-radius: 8px;
-                padding: 8px;
+                background-color: #111C2E;
+                border: 1px solid #263449;
+                {left_accent}
+                border-radius: 14px;
             }}
             QFrame#offeringCard:hover {{
-                border-width: 2px;
+                border-color: {"#10b981" if is_done else "#4f46e5"};
             }}
         """)
         self.setCursor(
@@ -119,79 +154,173 @@ class DraggableOfferingCard(QFrame):
         )
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 6, 8, 6)
-        layout.setSpacing(4)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(8)
 
-        top_row = QHBoxLayout()
+        # Top row: course code left, compact Theory/Lab badge right (stacks when narrow)
+        self.top_row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.top_row.setContentsMargins(0, 0, 0, 0)
+        self.top_row.setSpacing(8)
+
         short = offering_data.get("short_name", "")
         code_text = (
             f"{offering_data['course_code']} ({short})"
             if short
             else offering_data["course_code"]
         )
-        code_lbl = QLabel(code_text)
-        code_lbl.setStyleSheet(
-            "font-weight: bold; font-size: 12px; color: #f8fafc;"
+        self.code_lbl = QLabel(code_text)
+        self.code_lbl.setWordWrap(True)
+        self.code_lbl.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
         )
-        top_row.addWidget(code_lbl)
+        self.code_lbl.setStyleSheet(
+            "font-weight: 600; font-size: 11px; color: #94a3b8;"
+            " background-color: transparent; border: none;"
+        )
+        self.top_row.addWidget(self.code_lbl, 1)
 
-        cat_badge = QLabel(offering_data["course_category"])
-        cat_badge.setStyleSheet(f"""
-            background-color: {"#0891b2" if is_lab else "#4f46e5"};
-            color: #ffffff;
-            font-size: 10px;
-            font-weight: bold;
-            padding: 2px 6px;
-            border-radius: 4px;
-        """)
-        top_row.addWidget(cat_badge)
-        top_row.addStretch()
-        layout.addLayout(top_row)
+        self.cat_badge = QLabel(offering_data["course_category"])
+        self.cat_badge.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+        )
+        if is_lab:
+            self.cat_badge.setStyleSheet(
+                "background-color: #1e1b4b; color: #67e8f9;"
+                " border: 1px solid #312e81; border-radius: 6px;"
+                " font-size: 10px; font-weight: 600; padding: 2px 8px;"
+            )
+        else:
+            self.cat_badge.setStyleSheet(
+                "background-color: #1e1b4b; color: #a5b4fc;"
+                " border: 1px solid #312e81; border-radius: 6px;"
+                " font-size: 10px; font-weight: 600; padding: 2px 8px;"
+            )
+        self.top_row.addWidget(self.cat_badge, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addLayout(self.top_row)
 
+        # Prominent semibold course title (wraps naturally)
+        self.title_lbl = QLabel(offering_data["course_title"])
+        self.title_lbl.setWordWrap(True)
+        self.title_lbl.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum
+        )
+        self.title_lbl.setStyleSheet(
+            "color: #f1f5f9; font-size: 13px; font-weight: 600;"
+            " background-color: transparent; border: none;"
+        )
+        layout.addWidget(self.title_lbl)
+
+        # Muted credits line
         cr = offering_data.get("credits", "")
-        cr_text = f" • {cr} Cr" if cr else ""
-        title_lbl = QLabel(f"{offering_data['course_title']}{cr_text}")
-        title_lbl.setStyleSheet("color: #94a3b8; font-size: 11px;")
-        title_lbl.setWordWrap(True)
-        layout.addWidget(title_lbl)
+        cr_text = f"{cr} Credits" if cr else "Credits N/A"
+        self.credits_lbl = QLabel(cr_text)
+        self.credits_lbl.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
+        self.credits_lbl.setStyleSheet(
+            "color: #64748b; font-size: 11px;"
+            " background-color: transparent; border: none;"
+        )
+        layout.addWidget(self.credits_lbl)
 
-        t_lbl = QLabel(
+        # Teacher icon/name with elision and full-name tooltip
+        full_teacher = (
             f"👤 {offering_data['teacher_code']} — {offering_data['teacher_name']}"
         )
-        t_lbl.setStyleSheet("color: #cbd5e1; font-size: 11px;")
-        layout.addWidget(t_lbl)
+        self.t_lbl = _ElidedLabel(full_teacher)
+        self.t_lbl.setStyleSheet(
+            "color: #cbd5e1; font-size: 11px;"
+            " background-color: transparent; border: none;"
+        )
+        layout.addWidget(self.t_lbl)
 
-        bottom_row = QHBoxLayout()
+        # Footer: placement-status pill + optional drag hint (stacks when narrow)
+        self.bottom_row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.bottom_row.setContentsMargins(0, 0, 0, 0)
+        self.bottom_row.setSpacing(8)
+
+        scheduled = offering_data["scheduled_sessions"]
+        weekly = offering_data["weekly_sessions"]
         consec_str = (
             f"({offering_data['consecutive_slots']} slots/day)"
             if offering_data["consecutive_slots"] > 1
             else ""
         )
         if is_done:
-            status_lbl = QLabel(
-                f"✔ All {offering_data['weekly_sessions']} Placed"
-            )
-            status_lbl.setStyleSheet(
-                "color: #34d399; font-weight: bold; font-size: 11px;"
+            self.status_lbl = QLabel(f"✓ Fully scheduled · {scheduled}/{weekly}")
+            self.status_lbl.setStyleSheet(
+                "background-color: #064e3b; color: #6ee7b7;"
+                " border: 1px solid #065f46; border-radius: 10px;"
+                " font-weight: 600; font-size: 11px; padding: 3px 10px;"
             )
         else:
-            status_lbl = QLabel(
-                f"⏳ {offering_data['scheduled_sessions']}/{offering_data['weekly_sessions']} placed {consec_str}"
+            self.status_lbl = QLabel(
+                f"⏳ {scheduled}/{weekly} scheduled {consec_str}".strip()
             )
-            status_lbl.setStyleSheet(
-                "color: #fbbf24; font-weight: bold; font-size: 11px;"
+            self.status_lbl.setStyleSheet(
+                "background-color: #292012; color: #fbbf24;"
+                " border: 1px solid #78350f; border-radius: 10px;"
+                " font-weight: 600; font-size: 11px; padding: 3px 10px;"
             )
-        bottom_row.addWidget(status_lbl)
-        bottom_row.addStretch()
+        self.status_lbl.setSizePolicy(
+            QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed
+        )
+        self.bottom_row.addWidget(self.status_lbl, 0, Qt.AlignmentFlag.AlignLeft)
 
+        self.drag_hint: QLabel | None = None
         if not is_done:
-            drag_hint = QLabel("✋ Drag to slot")
-            drag_hint.setStyleSheet(
-                "color: #93c5fd; font-size: 10px; font-style: italic;"
+            self.bottom_row.addStretch(1)
+            self.drag_hint = QLabel("✋ Drag to slot")
+            self.drag_hint.setSizePolicy(
+                QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
             )
-            bottom_row.addWidget(drag_hint)
+            self.drag_hint.setStyleSheet(
+                "color: #93c5fd; font-size: 10px; font-style: italic;"
+                " background-color: transparent; border: none;"
+            )
+            self.bottom_row.addWidget(self.drag_hint, 0, Qt.AlignmentFlag.AlignLeft)
+        else:
+            self.bottom_row.addStretch(1)
 
-        layout.addLayout(bottom_row)
+        layout.addLayout(self.bottom_row)
+
+    def _update_responsive_rows(self) -> None:
+        inner_w = max(0, self.width() - 32)
+        if inner_w <= 0:
+            return
+
+        code_min_w = QFontMetrics(self.code_lbl.font()).horizontalAdvance(
+            self.code_lbl.text()
+        )
+        top_needed = code_min_w + self.cat_badge.sizeHint().width() + 12
+        self.top_row.setDirection(
+            QBoxLayout.Direction.TopToBottom
+            if inner_w < top_needed
+            else QBoxLayout.Direction.LeftToRight
+        )
+
+        if self.drag_hint is not None:
+            bottom_needed = (
+                self.status_lbl.sizeHint().width()
+                + self.drag_hint.sizeHint().width()
+                + 12
+            )
+            self.bottom_row.setDirection(
+                QBoxLayout.Direction.TopToBottom
+                if inner_w < bottom_needed
+                else QBoxLayout.Direction.LeftToRight
+            )
+
+        self.updateGeometry()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._update_responsive_rows()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.FontChange:
+            self._update_responsive_rows()
 
     def mousePressEvent(self, event):
         if (
@@ -243,8 +372,8 @@ class DraggableOfferingCard(QFrame):
 class OfferingShelfWidget(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumWidth(260)
-        self.setMaximumWidth(340)
+        self.setMinimumWidth(200)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
 
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
@@ -265,25 +394,40 @@ class OfferingShelfWidget(QWidget):
         h_layout.setSpacing(2)
 
         title = QLabel("📚 Course Offerings")
+        title.setWordWrap(True)
         title.setStyleSheet(
             "font-size: 13px; font-weight: bold; color: #f1f5f9;"
+            " background-color: transparent; border: none;"
         )
         h_layout.addWidget(title)
 
         self.counter_label = QLabel("0 offerings")
-        self.counter_label.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        self.counter_label.setWordWrap(True)
+        self.counter_label.setStyleSheet(
+            "color: #94a3b8; font-size: 11px;"
+            " background-color: transparent; border: none;"
+        )
         h_layout.addWidget(self.counter_label)
 
         hint = QLabel("Drag any pending course directly onto a grid slot.")
+        hint.setWordWrap(True)
         hint.setStyleSheet(
             "color: #64748b; font-size: 10px; font-style: italic;"
+            " background-color: transparent; border: none;"
         )
         h_layout.addWidget(hint)
         main_layout.addWidget(header_card)
 
-        # Scroll area for cards
+        # Scroll area for cards — no unnecessary horizontal scrolling
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
         self.scroll.setStyleSheet("""
             QScrollArea {
                 background-color: transparent;
@@ -292,8 +436,12 @@ class OfferingShelfWidget(QWidget):
         """)
 
         self.cards_container = QWidget()
+        self.cards_container.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.cards_container.setStyleSheet("background-color: transparent;")
         self.cards_layout = QVBoxLayout(self.cards_container)
-        self.cards_layout.setContentsMargins(0, 0, 0, 0)
+        self.cards_layout.setContentsMargins(0, 0, 2, 0)
         self.cards_layout.setSpacing(8)
         self.cards_layout.addStretch()
 
@@ -455,9 +603,19 @@ class GeneratePage(QWidget):
         self.delete_button.setStyleSheet(DANGER_BUTTON_STYLE)
         self.delete_button.clicked.connect(self.delete_selected_plan)
 
+        self.publish_button = QPushButton("📢 Publish Routine")
+        self.publish_button.setStyleSheet(SUCCESS_BUTTON_STYLE)
+        self.publish_button.clicked.connect(self.publish_selected_plan)
+
+        self.return_draft_button = QPushButton("↩ Return to Draft")
+        self.return_draft_button.setStyleSheet(SECONDARY_BUTTON_STYLE)
+        self.return_draft_button.clicked.connect(self.return_selected_plan_to_draft)
+
         actions = QHBoxLayout()
         actions.addWidget(self.open_button)
         actions.addWidget(self.edit_button)
+        actions.addWidget(self.publish_button)
+        actions.addWidget(self.return_draft_button)
         actions.addWidget(self.delete_button)
         actions.addStretch()
         layout.addLayout(actions)
@@ -550,6 +708,16 @@ class GeneratePage(QWidget):
         """)
         self.clear_btn.clicked.connect(self.handle_clear_slots)
         top_bar.addWidget(self.clear_btn)
+
+        self.builder_publish_btn = QPushButton("📢 Publish")
+        self.builder_publish_btn.setStyleSheet(PRIMARY_BUTTON_STYLE)
+        self.builder_publish_btn.clicked.connect(self.handle_publish_current)
+        top_bar.addWidget(self.builder_publish_btn)
+
+        self.builder_draft_btn = QPushButton("↩ Return to Draft")
+        self.builder_draft_btn.setStyleSheet(SECONDARY_BUTTON_STYLE)
+        self.builder_draft_btn.clicked.connect(self.handle_return_current_to_draft)
+        top_bar.addWidget(self.builder_draft_btn)
 
         # Preview & Generate PDF Button (Primary Action)
         self.preview_btn = QPushButton("📄 Preview & Generate PDF")
@@ -685,9 +853,21 @@ class GeneratePage(QWidget):
             ]
 
             for column, value in enumerate(values):
-                item = QTableWidgetItem(value)
+                display_val = (
+                    ("🟢 Published" if value == "Published" else "📝 Draft")
+                    if column == 6
+                    else value
+                )
+                item = QTableWidgetItem(display_val)
                 if column == 0:
                     item.setData(Qt.ItemDataRole.UserRole, plan.id)
+                elif column == 6:
+                    if value == "Published":
+                        item.setBackground(QColor("#064e3b"))
+                        item.setForeground(QColor("#6ee7b7"))
+                    else:
+                        item.setBackground(QColor("#292012"))
+                        item.setForeground(QColor("#fbbf24"))
                 self.plans_table.setItem(row, column, item)
 
             if plan.id == self.selected_plan_id:
@@ -702,9 +882,79 @@ class GeneratePage(QWidget):
         plan_id = item.data(Qt.ItemDataRole.UserRole) if item else None
         plan = self.plan_records.get(plan_id)
         self.open_button.setEnabled(plan is not None)
-        editable = plan is not None and plan.status == "Draft"
-        self.edit_button.setEnabled(editable)
-        self.delete_button.setEnabled(editable)
+        is_draft = plan is not None and plan.status == "Draft"
+        is_published = plan is not None and plan.status == "Published"
+        self.edit_button.setEnabled(is_draft)
+        self.delete_button.setEnabled(is_draft)
+        self.publish_button.setEnabled(is_draft)
+        self.return_draft_button.setEnabled(is_published)
+
+    def publish_selected_plan(self):
+        plan = self.selected_plan_for_action()
+        if plan is None:
+            return
+        try:
+            publish_routine_plan(plan.id)
+        except Exception as error:
+            QMessageBox.warning(self, "Cannot Publish Routine", str(error))
+            return
+        self.selected_plan_id = plan.id
+        self.refresh_plans()
+        QMessageBox.information(
+            self,
+            "Routine Published",
+            f'"{plan.name}" is now Published and locked against edits.',
+        )
+
+    def return_selected_plan_to_draft(self):
+        plan = self.selected_plan_for_action()
+        if plan is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Return to Draft",
+            f'Return "{plan.name}" to Draft?\nTeachers will no longer see it until re-published.',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            return_routine_plan_to_draft(plan.id)
+        except Exception as error:
+            QMessageBox.warning(self, "Cannot Return to Draft", str(error))
+            return
+        self.selected_plan_id = plan.id
+        self.refresh_plans()
+
+    def handle_publish_current(self):
+        plan = self.plan_records.get(self.selected_plan_id)
+        if plan is None:
+            return
+        try:
+            publish_routine_plan(plan.id)
+        except Exception as error:
+            QMessageBox.warning(self, "Cannot Publish Routine", str(error))
+            return
+        self.refresh_plans()
+        self.load_selected_grid()
+        QMessageBox.information(
+            self,
+            "Routine Published",
+            f'"{plan.name}" is now Published and locked.',
+        )
+
+    def handle_return_current_to_draft(self):
+        plan = self.plan_records.get(self.selected_plan_id)
+        if plan is None:
+            return
+        try:
+            return_routine_plan_to_draft(plan.id)
+        except Exception as error:
+            QMessageBox.warning(self, "Cannot Return to Draft", str(error))
+            return
+        self.refresh_plans()
+        self.load_selected_grid()
 
     def selected_plan_for_action(self):
         row = self.plans_table.currentRow()
@@ -980,16 +1230,20 @@ class GeneratePage(QWidget):
         department = self.department_records.get(plan.department_id)
         department_code = department.code if department else "Unknown"
 
+        is_draft = plan.status == "Draft"
+        status_badge = "📝 Draft" if is_draft else "🟢 Published (Locked — Return to Draft to edit)"
         self.plan_heading.setText(
-            f"Routine: {plan.name}  [{plan.status}]\n"
+            f"Routine: {plan.name}  [{status_badge}]\n"
             f"Department: {department_code}  •  Batch: {batch.name}  •  "
             f"{semester_name(semester)}  •  Session: {plan.academic_session}"
         )
 
-        is_draft = plan.status == "Draft"
-        self.grid.setEnabled(True)
+        self.grid.setEnabled(is_draft)
+        self.shelf.setEnabled(is_draft)
         self.auto_btn.setEnabled(is_draft)
         self.clear_btn.setEnabled(is_draft)
+        self.builder_publish_btn.setEnabled(is_draft)
+        self.builder_draft_btn.setEnabled(not is_draft)
 
         try:
             entries = get_routine_entries(plan.id)

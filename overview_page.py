@@ -897,10 +897,17 @@ class OverviewPage(QWidget):
         except SQLAlchemyError:
             return
 
+        # Teacher dashboards must use Published plans only.
+        visible_plans = (
+            plans
+            if self.current_teacher.role == ROLE_ADMIN
+            else [p for p in plans if p.status == "Published"]
+        )
+
         self.stat_labels["departments"].setText(str(len(departments)))
         self.stat_labels["teachers"].setText(str(len(teachers)))
         self.stat_labels["courses"].setText(str(len(courses)))
-        self.stat_labels["routines"].setText(str(len(plans)))
+        self.stat_labels["routines"].setText(str(len(visible_plans)))
 
         # Match logged-in account to its academic Teacher record via stable teacher_id.
         # Unmatched or ambiguous accounts keep teacher_id=None and are never guessed.
@@ -961,7 +968,7 @@ class OverviewPage(QWidget):
         scheduled_count = 0
         entries_today = []
         scheduled_items: list[dict] = []
-        for plan in plans:
+        for plan in visible_plans:
             try:
                 entries = get_routine_entries(plan.id)
                 for e in entries:

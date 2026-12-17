@@ -401,7 +401,7 @@ class RoutinePlan(Base):
             name="uq_routine_plan_identity",
         ),
         CheckConstraint(
-            "status IN ('Draft', 'Final')",
+            "status IN ('Draft', 'Published')",
             name="ck_routine_plan_status",
         ),
     )

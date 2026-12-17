@@ -5,7 +5,7 @@ a = Analysis(
     ['firstWindow.py'],
     pathex=[],
     binaries=[],
-    datas=[],
+    datas=[('assets', 'assets')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -45,6 +45,6 @@ coll = COLLECT(
 app = BUNDLE(
     coll,
     name='SSTU Prohor.app',
-    icon=None,
-    bundle_identifier=None,
+    icon='assets/SSTU_Prohor.icns',
+    bundle_identifier='edu.sstu.prohor',
 )

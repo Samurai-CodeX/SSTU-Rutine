@@ -1,4 +1,7 @@
+import os
 import shutil
+import sqlite3
+from pathlib import Path
 
 from sqlalchemy import (
     create_engine,
@@ -38,6 +41,19 @@ SessionLocal = sessionmaker(
 )
 
 
+def _sqlite_backup_file(source_path: Path, dest_path: Path) -> None:
+    """Create a consistent SQLite snapshot using SQLite's online backup API."""
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    src_conn = sqlite3.connect(str(source_path))
+    dst_conn = sqlite3.connect(str(dest_path))
+    try:
+        src_conn.backup(dst_conn)
+        dst_conn.commit()
+    finally:
+        dst_conn.close()
+        src_conn.close()
+
+
 def create_database_backup():
     if not DATABASE_PATH.exists():
         return
@@ -53,12 +69,165 @@ def create_database_backup():
         )
         return
 
-    shutil.copy2(DATABASE_PATH, backup_path)
+    _sqlite_backup_file(DATABASE_PATH, backup_path)
 
     print(
         "Database backup created:",
         backup_path,
     )
+
+
+def validate_backup_database(backup_path: str | Path) -> None:
+    """Verify SQLite integrity and required SSTU Prohor schema compatibility."""
+    src = Path(backup_path)
+    if not src.exists() or not src.is_file() or src.stat().st_size == 0:
+        raise ValueError("Selected backup file does not exist or is empty.")
+
+    try:
+        conn = sqlite3.connect(str(src))
+    except sqlite3.Error as err:
+        raise ValueError(f"Could not open SQLite database: {err}") from err
+
+    try:
+        try:
+            integrity = conn.execute("PRAGMA integrity_check").fetchone()
+        except sqlite3.DatabaseError as err:
+            raise ValueError(f"Invalid or corrupted SQLite file: {err}") from err
+
+        if not integrity or str(integrity[0]).lower() != "ok":
+            raise ValueError("Backup failed SQLite integrity check.")
+
+        existing_tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        required_tables = set(Base.metadata.tables.keys())
+        missing = sorted(required_tables - existing_tables)
+        if missing:
+            raise ValueError(
+                "Backup is missing required application table(s): "
+                + ", ".join(missing)
+            )
+
+        required_columns = {
+            "routine_plans": {"id", "department_id", "name", "academic_session", "status"},
+            "teachers": {"id", "department_id", "name", "code"},
+            "courses": {"id", "department_id", "full_code", "credits"},
+            "routine_entries": {
+                "id", "routine_plan_id", "semester_id",
+                "course_offering_id", "teacher_id", "day_of_week", "slot_number",
+            },
+        }
+        for table_name, req_cols in required_columns.items():
+            cols = {
+                row[1]
+                for row in conn.execute(f"PRAGMA table_info({table_name})").fetchall()
+            }
+            missing_cols = sorted(req_cols - cols)
+            if missing_cols:
+                raise ValueError(
+                    f"Backup table '{table_name}' is incompatible (missing: {', '.join(missing_cols)})."
+                )
+    finally:
+        conn.close()
+
+
+def backup_database(
+    destination_path: str | Path,
+    source_path: str | Path | None = None,
+) -> Path:
+    """Admin-only consistent database backup using SQLite's backup API."""
+    from teacher_auth import require_admin
+
+    require_admin()
+    src = Path(source_path) if source_path is not None else Path(DATABASE_PATH)
+    dst = Path(destination_path)
+    if not src.exists():
+        raise ValueError("Source database does not exist.")
+    if src.resolve() == dst.resolve():
+        raise ValueError("Backup destination must be different from the live database.")
+
+    tmp_dst = dst.with_name(f".{dst.name}.tmp")
+    try:
+        _sqlite_backup_file(src, tmp_dst)
+        validate_backup_database(tmp_dst)
+        os.replace(tmp_dst, dst)
+        return dst
+    finally:
+        if tmp_dst.exists():
+            tmp_dst.unlink(missing_ok=True)
+
+
+def restore_database(
+    backup_path: str | Path,
+    target_path: str | Path | None = None,
+    auth_manager=None,
+    on_before_replace=None,
+) -> Path:
+    """Admin-only validated restore with recovery backup, connection cleanup,
+    session invalidation, and automatic recovery on failure.
+    """
+    from teacher_auth import require_admin, set_active_account
+
+    require_admin()
+    src = Path(backup_path)
+    dst = Path(target_path) if target_path is not None else Path(DATABASE_PATH)
+
+    # 1. Validate backup integrity and schema before touching the live DB.
+    validate_backup_database(src)
+
+    # 2. Create a consistent recovery backup of the current live database.
+    recovery_path = dst.with_name(f"{dst.stem}_pre_restore_recovery{dst.suffix}")
+    had_original = dst.exists()
+    if had_original:
+        _sqlite_backup_file(dst, recovery_path)
+
+    # 3. Safely close SQLAlchemy and auth connections before replacing.
+    engine.dispose()
+    if auth_manager is not None:
+        auth_manager.close()
+    if on_before_replace is not None:
+        on_before_replace()
+
+    # 4. Restore via SQLite backup API and migrate/invalidate sessions.
+    try:
+        for sidecar_suffix in ("-wal", "-shm"):
+            sidecar = Path(f"{dst}{sidecar_suffix}")
+            if sidecar.exists():
+                sidecar.unlink()
+
+        _sqlite_backup_file(src, dst)
+
+        # Migrate & invalidate any stored sessions in the restored database.
+        if dst.resolve() == Path(DATABASE_PATH).resolve():
+            migrate_database()
+
+        conn = sqlite3.connect(str(dst))
+        try:
+            has_sessions = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='teacher_sessions'"
+            ).fetchone()
+            if has_sessions:
+                with conn:
+                    conn.execute("DELETE FROM teacher_sessions")
+        finally:
+            conn.close()
+
+        set_active_account(None)
+        return recovery_path
+    except Exception:
+        engine.dispose()
+        if had_original and recovery_path.exists():
+            for sidecar_suffix in ("-wal", "-shm"):
+                sidecar = Path(f"{dst}{sidecar_suffix}")
+                if sidecar.exists():
+                    sidecar.unlink()
+            if dst.exists():
+                dst.unlink()
+            _sqlite_backup_file(recovery_path, dst)
+        raise
 
 
 def migrate_batches(connection, inspector):
@@ -309,6 +478,79 @@ def migrate_course_offerings(connection, inspector):
         pass
 
 
+def migrate_routine_plans(connection, inspector):
+    if "routine_plans" not in inspector.get_table_names():
+        return
+
+    table_sql = connection.execute(
+        text(
+            "SELECT sql FROM sqlite_master "
+            "WHERE type = 'table' AND name = 'routine_plans'"
+        )
+    ).scalar_one_or_none()
+
+    needs_rebuild = table_sql is None or "'Published'" not in table_sql
+    if needs_rebuild:
+        fk_state = connection.execute(text("PRAGMA foreign_keys")).scalar_one()
+        connection.execute(text("PRAGMA foreign_keys = OFF"))
+        try:
+            connection.execute(
+                text(
+                    """
+                    CREATE TABLE routine_plans_new (
+                        id INTEGER PRIMARY KEY,
+                        department_id INTEGER NOT NULL REFERENCES departments(id) ON DELETE RESTRICT,
+                        semester_id INTEGER REFERENCES semesters(id) ON DELETE RESTRICT,
+                        name VARCHAR(150) NOT NULL,
+                        academic_session VARCHAR(20) NOT NULL,
+                        status VARCHAR(20) NOT NULL DEFAULT 'Draft',
+                        created_at DATETIME NOT NULL,
+                        updated_at DATETIME NOT NULL,
+                        CONSTRAINT uq_routine_plan_identity UNIQUE (department_id, academic_session, name),
+                        CONSTRAINT ck_routine_plan_status CHECK (status IN ('Draft', 'Published'))
+                    )
+                    """
+                )
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO routine_plans_new (
+                        id, department_id, semester_id, name, academic_session,
+                        status, created_at, updated_at
+                    )
+                    SELECT
+                        id, department_id, semester_id, name, academic_session,
+                        'Draft', created_at, updated_at
+                    FROM routine_plans
+                    """
+                )
+            )
+            connection.execute(text("DROP TABLE routine_plans"))
+            connection.execute(text("ALTER TABLE routine_plans_new RENAME TO routine_plans"))
+            connection.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_routine_plans_department_id "
+                    "ON routine_plans (department_id)"
+                )
+            )
+            connection.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_routine_plans_semester_id "
+                    "ON routine_plans (semester_id)"
+                )
+            )
+        finally:
+            connection.execute(text(f"PRAGMA foreign_keys = {int(fk_state)}"))
+    else:
+        connection.execute(
+            text(
+                "UPDATE routine_plans SET status = 'Draft' "
+                "WHERE status NOT IN ('Draft', 'Published')"
+            )
+        )
+
+
 def migrate_teacher_accounts_table(connection, inspector):
     if "teacher_accounts" not in inspector.get_table_names():
         return
@@ -327,6 +569,7 @@ def migrate_database():
         migrate_semesters(connection, inspector)
         migrate_teachers(connection, inspector)
         migrate_courses(connection, inspector)
+        migrate_routine_plans(connection, inspector)
         migrate_course_offerings(connection, inspector)
         migrate_teacher_accounts_table(connection, inspector)
 

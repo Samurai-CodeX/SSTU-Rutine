@@ -70,14 +70,17 @@ class MainWindow(QWidget):
             on_sign_out_callback=self.teacher_auth_page._handle_logout,
         )
         self.pages.addWidget(self.overview_page)
-        self.pages.addWidget(create_academic_data_page())
-        self.pages.addWidget(create_generate_page())
+        self.academic_data_page = create_academic_data_page()
+        self.pages.addWidget(self.academic_data_page)
+        self.generate_page = create_generate_page()
+        self.pages.addWidget(self.generate_page)
         self.routines_page = create_routines_page()
         self.pages.addWidget(self.routines_page)
         self.pages.addWidget(self.teacher_auth_page)
 
         self.teacher_auth_page.auth_changed.connect(self.overview_page.set_teacher)
         self.teacher_auth_page.auth_changed.connect(self.routines_page.set_account)
+        self.teacher_auth_page.database_restored.connect(self._reload_after_restore)
         if self.teacher_auth_page.current_session is not None:
             self.overview_page.set_teacher(
                 self.teacher_auth_page.current_session.teacher
@@ -335,6 +338,13 @@ class MainWindow(QWidget):
                 btn.setStyleSheet("")
 
         self._update_auth_status(self._current_teacher)
+
+    def _reload_after_restore(self) -> None:
+        """Reload page data safely after a database restore and session invalidation."""
+        self.generate_page.selected_plan_id = None
+        self.generate_page.refresh_plans()
+        self.routines_page.refresh_routines()
+        self._navigate_to(4)
 
     def _can_access_page(self, page_id: int) -> bool:
         """Enforce role-based page access at navigation level."""

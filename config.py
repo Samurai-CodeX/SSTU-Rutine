@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 
 # Display name; changing it won't affect saved data.
@@ -6,8 +7,8 @@ APP_NAME = "SSTU Prohor"
 # Keep this unchanged so the data folder stays the same.
 DATA_FOLDER_ID = "sstu_routine"
 
-# Set to False for the final release so the app opens on the logged-out Overview page.
-AUTO_LOGIN_DEMO = True
+# Disabled for release builds so the app opens on the logged-out Overview page.
+AUTO_LOGIN_DEMO = False
 
 
 def get_data_dir() -> Path:
@@ -19,8 +20,9 @@ def get_data_dir() -> Path:
 
 DATA_DIR = get_data_dir()
 DATABASE_PATH = DATA_DIR / "routine.db"
+REMEMBER_TOKEN_PATH = DATA_DIR / "session.token"
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 ASSETS_DIR = BASE_DIR / "assets"
 DARK_LOGO_PATH = ASSETS_DIR / "SSTU_Prohor_dark_mode.svg"
 LIGHT_LOGO_PATH = ASSETS_DIR / "SSTU_Prohor_light_mode.svg"

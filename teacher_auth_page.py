@@ -9,12 +9,15 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtWidgets import (
+    QCheckBox,
+    QFileDialog,
     QFormLayout,
     QFrame,
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QStackedWidget,
@@ -22,7 +25,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from config import DATABASE_PATH
+from config import DATABASE_PATH, REMEMBER_TOKEN_PATH
+from database import backup_database, restore_database
 from styles import (
     DANGER_BUTTON_STYLE,
     PRIMARY_BUTTON_STYLE,
@@ -32,10 +36,14 @@ from styles import (
 from teacher_auth import (
     AuthError,
     AuthSession,
+    AuthorizationError,
     ROLE_ADMIN,
     RegistrationError,
     TeacherAccount,
     TeacherAuthManager,
+    clear_remembered_token,
+    load_remembered_token,
+    save_remembered_token,
     set_active_account,
 )
 
@@ -46,6 +54,15 @@ DEMO_TEACHER = {
     "department_code": "CSE",
     "designation": "Assistant Professor",
     "password": "Demo1234",
+}
+
+DEMO_ADMIN = {
+    "teacher_code": "ADMIN",
+    "name": "Demo Admin",
+    "email": "admin@sstu.ac.bd",
+    "department_code": "CSE",
+    "designation": "System Administrator",
+    "password": "Admin1234",
 }
 
 MODE_PILL_ACTIVE = """
@@ -166,15 +183,18 @@ class TeacherAuthPage(QWidget):
     """Full-stack Teacher Login, Registration, and Account Management page."""
 
     auth_changed = Signal(object)  # Emits TeacherAccount or None
+    database_restored = Signal()
 
     def __init__(
         self,
         db_path=DATABASE_PATH,
         parent=None,
         auto_login_demo: bool = True,
+        session_token_path=REMEMBER_TOKEN_PATH,
     ):
         super().__init__(parent)
         self.auth = TeacherAuthManager(db_path)
+        self.session_token_path = session_token_path
         self.current_session: AuthSession | None = None
         self._switch_anim: QParallelAnimationGroup | None = None
 
@@ -205,8 +225,9 @@ class TeacherAuthPage(QWidget):
         self.view_stack.addWidget(self._build_dashboard_view())
         root.addWidget(self.view_stack, 1)
 
-        if auto_login_demo:
-            self.login_demo_teacher()
+        restored = self.restore_remembered_session()
+        if not restored and auto_login_demo:
+            self.login_demo_admin()
 
     # ── Unified Login + Registration Wrapper ──────────────────────────────
     def _build_auth_view(self) -> QWidget:
@@ -293,6 +314,13 @@ class TeacherAuthPage(QWidget):
 
         layout.addLayout(form)
 
+        self.remember_me_checkbox = QCheckBox("Remember me on this device")
+        self.remember_me_checkbox.setStyleSheet(
+            "QCheckBox { color: #cbd5e1; font-size: 12px; background: transparent; }"
+        )
+        self.remember_me_checkbox.setCursor(Qt.CursorShape.PointingHandCursor)
+        layout.addWidget(self.remember_me_checkbox)
+
         self.login_btn = QPushButton("Sign In →")
         self.login_btn.setStyleSheet(PRIMARY_BUTTON_STYLE)
         self.login_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -300,11 +328,22 @@ class TeacherAuthPage(QWidget):
         self.login_password.returnPressed.connect(self._handle_login)
         layout.addWidget(self.login_btn)
 
-        self.demo_login_btn = QPushButton("⚡  Demo Teacher Login (DEMO)")
+        demo_row = QHBoxLayout()
+        demo_row.setSpacing(8)
+
+        self.demo_admin_login_btn = QPushButton("🛡️  Demo Admin (ADMIN)")
+        self.demo_admin_login_btn.setStyleSheet(SECONDARY_BUTTON_STYLE)
+        self.demo_admin_login_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.demo_admin_login_btn.clicked.connect(self.login_demo_admin)
+        demo_row.addWidget(self.demo_admin_login_btn, 1)
+
+        self.demo_login_btn = QPushButton("⚡  Demo Teacher (DEMO)")
         self.demo_login_btn.setStyleSheet(SECONDARY_BUTTON_STYLE)
         self.demo_login_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.demo_login_btn.clicked.connect(self.login_demo_teacher)
-        layout.addWidget(self.demo_login_btn)
+        demo_row.addWidget(self.demo_login_btn, 1)
+
+        layout.addLayout(demo_row)
         layout.addStretch()
 
         return widget
@@ -607,6 +646,49 @@ class TeacherAuthPage(QWidget):
         edit_btn_row.addStretch()
 
         edit_layout.addLayout(edit_btn_row)
+
+        # Admin-only Database Backup & Restore section
+        self.db_tools_frame = QFrame()
+        self.db_tools_frame.setStyleSheet(
+            "QFrame { background-color: #0f172a; border: 1px solid #334155;"
+            " border-radius: 10px; }"
+        )
+        db_t_layout = QVBoxLayout(self.db_tools_frame)
+        db_t_layout.setContentsMargins(14, 12, 14, 12)
+        db_t_layout.setSpacing(8)
+
+        db_title = QLabel("🗄️  Database Backup & Restore (Admin)")
+        db_title.setStyleSheet(
+            "color: #f1f5f9; font-size: 13px; font-weight: bold;"
+            " background: transparent; border: none;"
+        )
+        db_t_layout.addWidget(db_title)
+
+        self.db_tools_banner = QLabel()
+        self.db_tools_banner.setWordWrap(True)
+        self.db_tools_banner.hide()
+        db_t_layout.addWidget(self.db_tools_banner)
+
+        db_btn_row = QHBoxLayout()
+        db_btn_row.setSpacing(10)
+
+        self.backup_db_btn = QPushButton("💾 Backup Database...")
+        self.backup_db_btn.setStyleSheet(SECONDARY_BUTTON_STYLE)
+        self.backup_db_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.backup_db_btn.clicked.connect(self._handle_backup_database)
+        db_btn_row.addWidget(self.backup_db_btn)
+
+        self.restore_db_btn = QPushButton("♻️ Restore Database...")
+        self.restore_db_btn.setStyleSheet(DANGER_BUTTON_STYLE)
+        self.restore_db_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.restore_db_btn.clicked.connect(self._handle_restore_database)
+        db_btn_row.addWidget(self.restore_db_btn)
+        db_btn_row.addStretch()
+
+        db_t_layout.addLayout(db_btn_row)
+        self.db_tools_frame.hide()
+        edit_layout.addWidget(self.db_tools_frame)
+
         edit_layout.addStretch()
         lower.addWidget(edit_card, 3)
 
@@ -720,6 +802,46 @@ class TeacherAuthPage(QWidget):
         self.auth_banner.hide()
         self._set_active_session(session)
 
+    def login_demo_admin(self) -> None:
+        """Ensure the demo Admin exists (via one-time first-admin setup) and sign in."""
+        if not self.auth.has_admin():
+            try:
+                self.auth.setup_first_admin(
+                    teacher_code=DEMO_ADMIN["teacher_code"],
+                    name=DEMO_ADMIN["name"],
+                    email=DEMO_ADMIN["email"],
+                    password=DEMO_ADMIN["password"],
+                    department_code=DEMO_ADMIN["department_code"],
+                    designation=DEMO_ADMIN["designation"],
+                )
+            except (RegistrationError, AuthorizationError):
+                pass
+
+        try:
+            session = self.auth.login(
+                DEMO_ADMIN["teacher_code"],
+                DEMO_ADMIN["password"],
+            )
+        except AuthError as err:
+            self._show_auth_banner(str(err), is_error=True)
+            return
+
+        self.auth_banner.hide()
+        self._set_active_session(session)
+
+    def restore_remembered_session(self) -> bool:
+        """Validate any persisted opaque token on startup and restore session if valid."""
+        token = load_remembered_token(self.session_token_path)
+        if token is None:
+            clear_remembered_token(self.session_token_path)
+            return False
+        session = self.auth.get_session(token)
+        if session is None:
+            clear_remembered_token(self.session_token_path)
+            return False
+        self._set_active_session(session)
+        return True
+
     # ── Handlers ──────────────────────────────────────────────────────────
     def _handle_login(self) -> None:
         identifier = self.login_identifier.text()
@@ -729,6 +851,11 @@ class TeacherAuthPage(QWidget):
         except AuthError as err:
             self._show_auth_banner(str(err), is_error=True)
             return
+
+        if self.remember_me_checkbox.isChecked():
+            save_remembered_token(session.token, self.session_token_path)
+        else:
+            clear_remembered_token(self.session_token_path)
 
         self.login_password.clear()
         self.auth_banner.hide()
@@ -843,6 +970,7 @@ class TeacherAuthPage(QWidget):
     def _handle_logout(self) -> None:
         if self.current_session is not None:
             self.auth.logout(self.current_session.token)
+        clear_remembered_token(self.session_token_path)
         self.current_session = None
         set_active_account(None)
         self.pw_banner.hide()
@@ -881,6 +1009,8 @@ class TeacherAuthPage(QWidget):
         self.old_pw_input.clear()
         self.new_pw_input.clear()
         self.confirm_new_pw_input.clear()
+        if load_remembered_token(self.session_token_path) is not None:
+            save_remembered_token(session.token, self.session_token_path)
         self.pw_banner.setText("Password updated and session refreshed.")
         self.pw_banner.setStyleSheet(BANNER_SUCCESS_STYLE)
         self.pw_banner.show()
@@ -920,8 +1050,87 @@ class TeacherAuthPage(QWidget):
 
         self.view_stack.setCurrentIndex(1)
         self._populate_profile_fields()
+        self.db_tools_frame.setVisible(teacher.role == ROLE_ADMIN)
+        self.db_tools_banner.hide()
         self.auth_changed.emit(teacher)
 
+    def _handle_backup_database(self) -> None:
+        if self.current_session is None or self.current_session.teacher.role != ROLE_ADMIN:
+            return
+        file_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save Database Backup",
+            "sstu_prohor_backup.db",
+            "SQLite Database (*.db);;All Files (*)",
+        )
+        if not file_path:
+            return
+        try:
+            saved_path = backup_database(file_path, source_path=self.auth.db_path)
+        except Exception as err:
+            self.db_tools_banner.setText(str(err))
+            self.db_tools_banner.setStyleSheet(BANNER_ERROR_STYLE)
+            self.db_tools_banner.show()
+            return
 
-def create_teacher_auth_page(auto_login_demo: bool = True) -> TeacherAuthPage:
-    return TeacherAuthPage(auto_login_demo=auto_login_demo)
+        self.db_tools_banner.setText(f"Backup saved to: {saved_path}")
+        self.db_tools_banner.setStyleSheet(BANNER_SUCCESS_STYLE)
+        self.db_tools_banner.show()
+
+    def _handle_restore_database(self) -> None:
+        if self.current_session is None or self.current_session.teacher.role != ROLE_ADMIN:
+            return
+        file_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Restore Database from Backup",
+            "",
+            "SQLite Database (*.db);;All Files (*)",
+        )
+        if not file_path:
+            return
+
+        confirm = QMessageBox.question(
+            self,
+            "Restore Database",
+            "Restoring will replace the current database after creating a recovery backup "
+            "and will sign out all active sessions.\n\nContinue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if confirm != QMessageBox.StandardButton.Yes:
+            return
+
+        try:
+            recovery_path = restore_database(
+                file_path,
+                target_path=self.auth.db_path,
+                auth_manager=self.auth,
+            )
+        except Exception as err:
+            self.db_tools_banner.setText(f"Restore failed (original preserved): {err}")
+            self.db_tools_banner.setStyleSheet(BANNER_ERROR_STYLE)
+            self.db_tools_banner.show()
+            return
+
+        clear_remembered_token(self.session_token_path)
+        self.current_session = None
+        set_active_account(None)
+        self._refresh_first_admin_visibility()
+        self.view_stack.setCurrentIndex(0)
+        self._switch_auth_tab(0)
+        self._show_auth_banner(
+            f"Database restored successfully (recovery backup: {recovery_path.name}). Please sign in again.",
+            is_error=False,
+        )
+        self.auth_changed.emit(None)
+        self.database_restored.emit()
+
+
+def create_teacher_auth_page(
+    auto_login_demo: bool = True,
+    session_token_path=REMEMBER_TOKEN_PATH,
+) -> TeacherAuthPage:
+    return TeacherAuthPage(
+        auto_login_demo=auto_login_demo,
+        session_token_path=session_token_path,
+    )
