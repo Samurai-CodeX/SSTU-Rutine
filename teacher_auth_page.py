@@ -159,7 +159,8 @@ def _field_label(text: str) -> QLabel:
 
 def _password_row(placeholder: str) -> tuple[QWidget, QLineEdit]:
     container = QWidget()
-    container.setStyleSheet("background: transparent; border: none;")
+    container.setObjectName("passwordRow")
+    container.setStyleSheet("QWidget#passwordRow { background: transparent; border: none; }")
     row = QHBoxLayout(container)
     row.setContentsMargins(0, 0, 0, 0)
     row.setSpacing(6)
@@ -306,7 +307,8 @@ class TeacherAuthPage(QWidget):
 
     def _build_login_form(self) -> QWidget:
         widget = QWidget()
-        widget.setStyleSheet("background: transparent;")
+        widget.setObjectName("authForm")
+        widget.setStyleSheet("QWidget#authForm { background: transparent; }")
         layout = QVBoxLayout(widget)
         layout.setContentsMargins(0, 6, 0, 0)
         layout.setSpacing(14)
@@ -360,7 +362,8 @@ class TeacherAuthPage(QWidget):
 
     def _build_register_form(self) -> QWidget:
         widget = QWidget()
-        widget.setStyleSheet("background: transparent;")
+        widget.setObjectName("authForm")
+        widget.setStyleSheet("QWidget#authForm { background: transparent; }")
         layout = QVBoxLayout(widget)
         layout.setContentsMargins(0, 6, 0, 0)
         layout.setSpacing(14)
@@ -410,7 +413,8 @@ class TeacherAuthPage(QWidget):
 
     def _build_first_admin_form(self) -> QWidget:
         widget = QWidget()
-        widget.setStyleSheet("background: transparent;")
+        widget.setObjectName("authForm")
+        widget.setStyleSheet("QWidget#authForm { background: transparent; }")
         layout = QVBoxLayout(widget)
         layout.setContentsMargins(0, 6, 0, 0)
         layout.setSpacing(12)

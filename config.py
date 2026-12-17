@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+from app_metadata import APP_VERSION
 
 # Display name; changing it won't affect saved data.
 APP_NAME = "SSTU Prohor"

@@ -22,19 +22,18 @@ from schedule_service import (
     DEFAULT_LUNCH_END,
     DEFAULT_LUNCH_START,
     DEFAULT_SHORT_BREAK,
+    DEFAULT_WORKING_DAYS,
+    WEEKDAYS,
     generate_slots,
+    get_working_days,
     time_to_minutes,
 )
 from teacher_auth import require_admin
 
 
-WORKING_DAYS = [
-    "Sunday",
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-]
+# Retain the exported historical default for compatibility. Scheduling reads the
+# saved selection through get_working_days within its transaction.
+WORKING_DAYS = list(DEFAULT_WORKING_DAYS)
 
 
 def _timing(session):
@@ -185,14 +184,18 @@ def _class_entries(
         if any(item.id == entry.id for item in group)
     )
 
-    if len(group) != offering.consecutive_slots:
+    if len(group) % offering.consecutive_slots:
         raise ValueError(
             "This consecutive class has incomplete or ambiguous "
             "session boundaries. It cannot be changed safely. "
             "No changes were saved."
         )
 
-    return group
+    # Adjacent complete blocks of the same offering still represent separate
+    # sessions. Tile the contiguous run by the offering's required block length.
+    position = next(index for index, item in enumerate(group) if item.id == entry.id)
+    start = (position // offering.consecutive_slots) * offering.consecutive_slots
+    return group[start:start + offering.consecutive_slots]
 
 
 def _save_class(
@@ -203,12 +206,16 @@ def _save_class(
     day_of_week,
     starting_slot_number,
     entry_id=None,
+    *,
+    shelf_drop=False,
+    moving_entry_id=None,
+    dry_run=False,
 ):
     """Shared validation and transaction for placement and editing."""
 
     with SessionLocal() as session:
         try:
-            session.execute(text("BEGIN IMMEDIATE"))
+            session.execute(text("BEGIN" if dry_run else "BEGIN IMMEDIATE"))
 
             slots, short_break, lunch_start, lunch_end = (
                 _timing(session)
@@ -220,6 +227,17 @@ def _save_class(
             }
 
             old_entries = []
+
+            if moving_entry_id is not None:
+                if type(moving_entry_id) is not int:
+                    raise ValueError("Choose a valid scheduled session.")
+                source = session.get(RoutineEntry, moving_entry_id)
+                if (source is None or source.routine_plan_id != plan_id
+                        or source.semester_id != semester_id
+                        or source.course_offering_id != offering_id):
+                    raise ValueError("The selected session has changed. Refresh the routine and choose it again.")
+                old_entries = _class_entries(session, source, short_break, lunch_start, lunch_end)
+                room_id = source.room_id
 
             if entry_id is not None:
                 entry = session.get(
@@ -345,7 +363,8 @@ def _save_class(
 
                 validate_room_for_course(room, course)
 
-            if day_of_week not in WORKING_DAYS:
+            working_days = get_working_days(session)
+            if day_of_week not in working_days:
                 raise ValueError(
                     "Select a valid working day."
                 )
@@ -410,6 +429,13 @@ def _save_class(
                 ).all()
             )
 
+            if shelf_drop and any(
+                item.id not in old_ids and item.day_of_week == day_of_week
+                and item.slot_number in {slot.number for slot in selected_slots}
+                for item in current_entries
+            ):
+                raise ValueError("The target session block is occupied. Drop onto empty slots.")
+
             for existing in current_entries:
                 slot = slot_map.get(existing.slot_number)
 
@@ -423,7 +449,7 @@ def _save_class(
                     slot is None
                     or slot.start_time != existing.start_time
                     or slot.end_time != existing.end_time
-                    or existing.day_of_week not in WORKING_DAYS
+                    or existing.day_of_week not in working_days
                 ):
                     raise ValueError(
                         "Restore this routine's original "
@@ -435,6 +461,11 @@ def _save_class(
                 for item in current_entries
                 if item.id not in old_ids
             )
+
+            if shelf_drop:
+                blocks = _offering_sessions(session, plan.id, offering.id, short_break, lunch_start, lunch_end)
+                if moving_entry_id is None and len(blocks) >= offering.weekly_sessions:
+                    raise ValueError("This offering is fully scheduled. Choose an existing session to move.")
 
             maximum = (
                 offering.weekly_sessions
@@ -457,6 +488,22 @@ def _save_class(
                     > selected_slots[0].start_time,
                 )
             ).all()
+
+            if shelf_drop and moving_entry_id is None:
+                # Keep the shelf's room-type policy, selecting a free room for
+                # the entire block. Roomless placement remains available when
+                # no matching room exists, as in manual placement.
+                eligible_rooms = list(session.scalars(select(Room).where(
+                    (Room.department_id == plan.department_id) | Room.department_id.is_(None),
+                    Room.room_type == "Lab" if course.course_category == "Lab" else Room.room_type != "Lab",
+                ).order_by(Room.id)).all())
+                busy_rooms = {item.room_id for item in possible_conflicts if item.id not in old_ids
+                              and any(item.start_time < slot.end_time and item.end_time > slot.start_time
+                                      for slot in selected_slots)}
+                room = next((candidate for candidate in eligible_rooms if candidate.id not in busy_rooms), None)
+                if eligible_rooms and room is None:
+                    raise ValueError("No matching room is free for the complete session block.")
+                room_id = room.id if room else None
 
             semester_batch_ids = dict(
                 session.execute(
@@ -510,6 +557,10 @@ def _save_class(
                         + describe_entry(session, existing)
                     )
 
+            if dry_run:
+                return {"consecutive_slots": offering.consecutive_slots,
+                        "room_id": room_id, "course_code": course.full_code}
+
             # Delete only after all validation succeeds.
             # Rollback restores the old class if saving fails.
             for old_entry in old_entries:
@@ -562,6 +613,85 @@ def _save_class(
         except Exception:
             session.rollback()
             raise
+
+
+def _offering_sessions(session, plan_id, offering_id, short_break, lunch_start, lunch_end):
+    entries = list(session.scalars(select(RoutineEntry).where(
+        RoutineEntry.routine_plan_id == plan_id,
+        RoutineEntry.course_offering_id == offering_id,
+    ).order_by(RoutineEntry.day_of_week, RoutineEntry.slot_number)).all())
+    seen = set()
+    blocks = []
+    for entry in entries:
+        if entry.id in seen:
+            continue
+        block = _class_entries(session, entry, short_break, lunch_start, lunch_end)
+        seen.update(item.id for item in block)
+        room = session.get(Room, entry.room_id) if entry.room_id is not None else None
+        blocks.append({
+            "entry_id": block[0].id,
+            "day": entry.day_of_week,
+            "start_time": block[0].start_time,
+            "end_time": block[-1].end_time,
+            "room": f"{room.building_name} / {room.room_name}" if room else "Room not assigned",
+        })
+    order = {day: index for index, day in enumerate(WEEKDAYS)}
+    return sorted(blocks, key=lambda block: (order.get(block["day"], 7), block["start_time"]))
+
+
+def get_offering_drop_options(plan_id, offering_id, day, slot):
+    """Read-only shelf preview using the same validator as manual placement."""
+    require_admin()
+    if type(plan_id) is not int or type(offering_id) is not int:
+        raise ValueError("Drag a course offering from the current routine's shelf.")
+    with SessionLocal() as session:
+        plan = session.get(RoutinePlan, plan_id)
+        offering = session.get(CourseOffering, offering_id)
+        if plan is None or plan.status != "Draft":
+            raise ValueError("Only a Draft routine can be edited.")
+        if offering is None or plan.semester_id is None or offering.semester_id != plan.semester_id:
+            raise ValueError("This offering does not belong to the current routine's Batch/Semester.")
+        _, short_break, lunch_start, lunch_end = _timing(session)
+        blocks = _offering_sessions(session, plan.id, offering.id, short_break, lunch_start, lunch_end)
+        if len(blocks) > offering.weekly_sessions:
+            raise ValueError("This offering exceeds its weekly requirement. Resolve its existing sessions first.")
+        semester_id = plan.semester_id
+        consecutive = offering.consecutive_slots
+        moving = len(blocks) == offering.weekly_sessions
+
+    candidates = blocks if moving else [{"entry_id": None}]
+    for candidate in candidates:
+        try:
+            _save_class(plan_id, semester_id, offering_id, None, day, slot,
+                        shelf_drop=True, moving_entry_id=candidate["entry_id"], dry_run=True)
+            candidate["valid"] = True
+            candidate["reason"] = ""
+        except ValueError as error:
+            candidate["valid"] = False
+            candidate["reason"] = str(error)
+    valid = any(candidate["valid"] for candidate in candidates)
+    reason = ("Choose a scheduled session to move" if moving else "Place one required session") if valid else candidates[0]["reason"]
+    return {"valid": valid, "reason": reason, "mode": "move" if moving else "place",
+            "consecutive_slots": consecutive, "sessions": blocks if moving else []}
+
+
+def drop_course_offering(plan_id, offering_id, day, slot, moving_entry_id=None):
+    """Commit a shelf placement/relocation atomically, without swapping targets."""
+    require_admin()
+    options = get_offering_drop_options(plan_id, offering_id, day, slot)
+    if not options["valid"]:
+        raise ValueError(options["reason"])
+    if moving_entry_id is None and options["mode"] == "move":
+        if len(options["sessions"]) != 1:
+            raise ValueError("Choose which scheduled session to move.")
+        moving_entry_id = options["sessions"][0]["entry_id"]
+    with SessionLocal() as session:
+        plan = session.get(RoutinePlan, plan_id)
+        if plan is None:
+            raise ValueError("This routine no longer exists.")
+        semester_id = plan.semester_id
+    return _save_class(plan_id, semester_id, offering_id, None, day, slot,
+                       shelf_drop=True, moving_entry_id=moving_entry_id)
 
 
 def place_course_offering(
@@ -790,6 +920,9 @@ def move_routine_session(
     with SessionLocal() as session:
         try:
             session.execute(text("BEGIN IMMEDIATE"))
+            working_days = get_working_days(session)
+            if source_day not in working_days or target_day not in working_days:
+                raise ValueError("Select a saved working day for moving classes.")
 
             plan = session.get(RoutinePlan, plan_id)
             if plan is None or plan.status != "Draft":
@@ -922,6 +1055,9 @@ def swap_routine_sessions(
     with SessionLocal() as session:
         try:
             session.execute(text("BEGIN IMMEDIATE"))
+            working_days = get_working_days(session)
+            if day1 not in working_days or day2 not in working_days:
+                raise ValueError("Select saved working days for swapping classes.")
 
             plan = session.get(RoutinePlan, plan_id)
             if plan is None or plan.status != "Draft":
@@ -1090,6 +1226,7 @@ def get_semester_offering_stats(plan_id: int, semester_id: int) -> list[dict]:
             scheduled_sessions = slots_occupied // consec
             short_name = get_course_short_name(course, course.title if course else "")
             stats.append({
+                "plan_id": plan_id,
                 "offering_id": o.id,
                 "course_id": o.course_id,
                 "course_code": (course.display_code or course.full_code) if course else "Unknown",

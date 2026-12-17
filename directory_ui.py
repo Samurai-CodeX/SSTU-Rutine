@@ -136,6 +136,7 @@ class DirectoryController(QWidget):
         footer.addWidget(self.cancel_button)
         footer.addWidget(page.save_button)
         outer.addLayout(footer)
+        QWidget.setTabOrder(self.cancel_button, page.save_button)
         self.dialog.rejected.connect(self.cancel)
         page.edit_button.clicked.disconnect()
         page.edit_button.clicked.connect(self.edit_selected)

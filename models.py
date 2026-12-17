@@ -307,6 +307,9 @@ class ScheduleSettings(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
 
+    # NULL retains the historical Sun–Thu default for existing settings rows.
+    working_days: Mapped[str | None] = mapped_column(String(120), nullable=True)
+
     day_start: Mapped[time] = mapped_column(
         Time,
         nullable=False,

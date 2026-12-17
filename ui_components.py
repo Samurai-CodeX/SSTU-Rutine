@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QLabel, QPushButton, QToolButton
 from styles import BADGE_STYLE, DANGER, ICON_BUTTON_STYLE, SECONDARY
 
 _PATHS = {
+    'info': '<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v1"/>',
     'home': '<path d="m3 10 9-7 9 7v10H14v-6h-4v6H3Z"/>',
     'academic': '<path d="M3 21V8h18v13M2 8l10-5 10 5M7 11v6m5-6v6m5-6v6M2 21h20"/>',
     'department': '<path d="M3 21V8h18v13M2 8l10-5 10 5M7 11v6m5-6v6m5-6v6M2 21h20"/>',
@@ -18,6 +19,8 @@ _PATHS = {
     'calendar': '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 11h18m-13 4h2m4 0h2m-8 3h2"/>',
     'file': '<path d="M14 3H5v18h14V8Zm0 0v5h5M8 12h8m-8 4h8"/>',
     'user': '<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>',
+    'user-plus': '<circle cx="9" cy="7" r="4"/><path d="M2 21v-2a7 7 0 0 1 14 0v2M19 7v8m-4-4h8"/>',
+    'drag': '<path d="M9 3H3v6m12-6h6v6M3 15v6h6m6 0h6v-6"/>',
     'users': '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2m1-15a3 3 0 0 1 0 6m2 3a6 6 0 0 1 3 5v1"/>',
     'course': '<path d="M12 5Q7 2 3 5v15q4-3 9 0 5-3 9 0V5q-4-3-9 0Zm0 0v15"/>',
     'room': '<path d="M5 21V3h14v18M3 21h18M8 7h8m-8 4h8m-4 10v-5h4v5"/>',
@@ -83,7 +86,7 @@ def outline_icon(name, color=SECONDARY):
 
 _EMOJI_ICONS = {'🏠':'home','🏫':'database','🏢':'department','🎓':'batch','📚':'course','🗓':'calendar','📅':'calendar',
     '📄':'file','👤':'user','👩':'users','🔐':'lock','🔑':'lock','🛡':'lock','🔄':'refresh','♻':'refresh',
-    '💾':'save','🗑':'trash','✏':'edit','👁':'search','🖨':'print','📢':'upload','↩':'chevron-left','←':'chevron-left',
+    '💾':'save','🗑':'trash','✏':'edit','📝':'edit','👁':'search','🖨':'print','📢':'upload','↩':'chevron-left','←':'chevron-left',
     '⚡':'spark','🤖':'spark','🧪':'course','◀':'chevron-left','▶':'chevron-right'}
 
 

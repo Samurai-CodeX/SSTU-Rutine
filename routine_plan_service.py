@@ -263,6 +263,11 @@ def validate_plan_for_publish(session, plan: RoutinePlan) -> None:
             "Add at least one scheduled class before publishing this routine."
         )
 
+    from schedule_service import get_working_days
+    working_days = get_working_days(session)
+    if any(entry.day_of_week not in working_days for entry in plan_entries):
+        raise ValueError("This routine has classes outside the saved working days. Resolve them before publishing.")
+
     semester_batch_ids = dict(
         session.execute(select(Semester.id, Semester.batch_id)).all()
     )

@@ -1,11 +1,15 @@
 # -*- mode: python ; coding: utf-8 -*-
+import sys
+from pathlib import Path
 
+sys.path.insert(0, str(Path(SPECPATH)))
+from app_metadata import APP_VERSION
 
 a = Analysis(
     ['firstWindow.py'],
     pathex=[],
     binaries=[],
-    datas=[('assets', 'assets')],
+    datas=[('assets', 'assets'), ('release_history.json', '.')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -47,4 +51,9 @@ app = BUNDLE(
     name='SSTU Prohor.app',
     icon='assets/SSTU_Prohor.icns',
     bundle_identifier='edu.sstu.prohor',
+    version=APP_VERSION,
+    info_plist={
+        'CFBundleShortVersionString': APP_VERSION,
+        'CFBundleVersion': APP_VERSION,
+    },
 )

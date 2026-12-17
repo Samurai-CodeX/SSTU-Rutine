@@ -18,7 +18,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from ui_components import AppButton as QPushButton
+from ui_components import AppButton as QPushButton, outline_icon
+import app_metadata
+from about_page import AboutPage
 
 from responsive_ui import (
     ContentStack,
@@ -56,6 +58,8 @@ class MainWindow(QWidget):
         # Run dependency probes (OR-Tools, SQLAlchemy, ReportLab, Storage)
         self.probe_results = run_all_probes()
         self.setWindowTitle(APP_NAME)
+        QApplication.instance().setApplicationName(APP_NAME)
+        QApplication.instance().setApplicationVersion(app_metadata.APP_VERSION)
         logo_path = get_logo_path("dark")
         if logo_path.exists():
             self.setWindowIcon(QIcon(str(logo_path)))
@@ -83,6 +87,7 @@ class MainWindow(QWidget):
             on_navigate_callback=self._navigate_to,
             on_sign_out_callback=self.teacher_auth_page._handle_logout,
         )
+        self.overview_page.auth_requested.connect(self._open_teacher_auth)
         self.pages.addWidget(self.overview_page)
         self.academic_data_page = create_academic_data_page()
         self.pages.addWidget(self.academic_data_page)
@@ -91,6 +96,12 @@ class MainWindow(QWidget):
         self.routines_page = create_routines_page()
         self.pages.addWidget(self.routines_page)
         self.pages.addWidget(self.teacher_auth_page)
+        self.about_page = AboutPage()
+        self.about_page_id = self.pages.addWidget(scroll_page(self.about_page))
+
+        self.academic_data_page.schedule_settings_page.settings_saved.connect(
+            self._schedule_settings_changed
+        )
 
         self.teacher_auth_page.auth_changed.connect(self.overview_page.set_teacher)
         self.teacher_auth_page.auth_changed.connect(self.routines_page.set_account)
@@ -242,6 +253,21 @@ class MainWindow(QWidget):
         self.nav_group.idClicked.connect(self._switch_page)
         layout.addStretch()
 
+        # Keep the account and credit anchored while long navigation can scroll.
+        footer = QWidget()
+        footer_layout = QVBoxLayout(footer)
+        footer_layout.setContentsMargins(12, 0, 12, 16)
+        footer_layout.setSpacing(6)
+        self._sidebar_footer = footer
+        about_button = QPushButton("About")
+        about_button.setIcon(outline_icon("info"))
+        about_button.setCheckable(True)
+        about_button.setToolTip(f"About {APP_NAME}")
+        about_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.nav_group.addButton(about_button, self.about_page_id)
+        self._nav_items_meta.append((about_button, "", "About"))
+        footer_layout.addWidget(about_button)
+
         # Live teacher sign-in indicator
         auth_indicator = QWidget()
         auth_row = QHBoxLayout(auth_indicator)
@@ -256,7 +282,7 @@ class MainWindow(QWidget):
             " border: 1px solid #1e293b; border-radius: 6px; padding: 6px 10px;"
         )
         auth_row.addWidget(self.auth_status_label, 1)
-        layout.addWidget(auth_indicator)
+        footer_layout.addWidget(auth_indicator)
         self.teacher_auth_page.auth_changed.connect(self._update_auth_status)
         self._update_auth_status(
             self.teacher_auth_page.current_session.teacher
@@ -264,16 +290,35 @@ class MainWindow(QWidget):
             else None
         )
 
-        # Version badge
-        self._sidebar_version = QLabel("Phase 1  ·  v0.1")
-        self._sidebar_version.setStyleSheet(
-            "color: #475569; font-size: 10px; background: transparent;"
-            " padding: 4px;"
+        self._sidebar_credit = QLabel(app_metadata.DEVELOPER_CREDIT)
+        self._sidebar_credit.setWordWrap(True)
+        self._sidebar_credit.setMinimumWidth(0)
+        self._sidebar_credit.setStyleSheet(
+            f"color: {MUTED}; font-size: 12px; background: transparent; padding: 2px 4px 0;"
         )
-        layout.addWidget(self._sidebar_version)
+        footer_layout.addWidget(self._sidebar_credit)
+        self._sidebar_version = QLabel(f"© {app_metadata.current_year()} · v{app_metadata.APP_VERSION}")
+        self._sidebar_version.setStyleSheet(
+            f"color: {MUTED}; font-size: 12px; background: transparent; padding: 0 4px;"
+        )
+        footer_layout.addWidget(self._sidebar_version)
+        footer.setToolTip(app_metadata.footer_text())
+        self._sidebar_compact_footer = QLabel("©")
+        self._sidebar_compact_footer.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._sidebar_compact_footer.setToolTip(app_metadata.footer_text())
+        self._sidebar_compact_footer.setAccessibleName(app_metadata.footer_text())
+        self._sidebar_compact_footer.setStyleSheet(f"color: {MUTED}; font-size: 12px; background: transparent;")
+        self._sidebar_compact_footer.hide()
+        footer_layout.addWidget(self._sidebar_compact_footer)
 
         # Navigation remains reachable with large system fonts or short screens.
-        self.sidebar = scroll_page(self.sidebar)
+        navigation = scroll_page(self.sidebar)
+        self.sidebar = QWidget()
+        sidebar_layout = QVBoxLayout(self.sidebar)
+        sidebar_layout.setContentsMargins(0, 0, 0, 0)
+        sidebar_layout.setSpacing(0)
+        sidebar_layout.addWidget(navigation, 1)
+        sidebar_layout.addWidget(footer)
         self.sidebar.setStyleSheet(SIDEBAR_STYLE)
         self.sidebar.setFixedWidth(self._expanded_sidebar_width())
         return self.sidebar
@@ -320,7 +365,10 @@ class MainWindow(QWidget):
         self._sidebar_name.setVisible(not collapsed)
         self._sidebar_tagline.setVisible(not collapsed)
         self._sidebar_nav_section.setVisible(not collapsed)
+        self._sidebar_credit.setVisible(not collapsed)
         self._sidebar_version.setVisible(not collapsed)
+        self._sidebar_compact_footer.setVisible(collapsed)
+        self._sidebar_footer.layout().setContentsMargins(8 if collapsed else 12, 0, 8 if collapsed else 12, 16)
 
         if self._logo_pixmap_full is not None and self._logo_pixmap_mini is not None:
             self._sidebar_icon.setPixmap(
@@ -369,10 +417,17 @@ class MainWindow(QWidget):
                 btn.setText(icon)
                 btn.setStyleSheet(collapsed_btn_style)
             else:
-                btn.setText(f"{icon}  {text}")
+                btn.setText(f"{icon}  {text}".strip())
                 btn.setStyleSheet("")
 
         self._update_auth_status(self._current_teacher)
+
+    def _schedule_settings_changed(self) -> None:
+        if self.generate_page.pages.currentIndex() == 1:
+            self.generate_page.load_selected_grid()
+        else:
+            self.generate_page.grid.reload_slots()
+        self.overview_page.refresh_dashboard_data()
 
     def _reload_after_restore(self) -> None:
         """Reload page data safely after a database restore and session invalidation."""
@@ -383,7 +438,7 @@ class MainWindow(QWidget):
 
     def _can_access_page(self, page_id: int) -> bool:
         """Enforce role-based page access at navigation level."""
-        if page_id in (0, 4):
+        if page_id in (0, 4, self.about_page_id):
             return True
         if self._current_teacher is None or not self._current_teacher.is_active:
             return False
@@ -445,6 +500,17 @@ class MainWindow(QWidget):
     def _sync_profile_image(self, image):
         self.overview_page.dash_avatar.set_image(image)
         self.sidebar_avatar.set_image(image)
+
+    def _open_teacher_auth(self, index: int) -> None:
+        if index not in (0, 1):
+            return
+        if self.teacher_auth_page.current_session is None:
+            self.teacher_auth_page.view_stack.setCurrentIndex(0)
+            self.teacher_auth_page._switch_auth_tab(index)
+        self._navigate_to(4)
+        if self.teacher_auth_page.current_session is None:
+            field = self.teacher_auth_page.login_identifier if index == 0 else self.teacher_auth_page.reg_code
+            field.setFocus()
 
     def _navigate_to(self, page_id: int) -> None:
         """Programmatically select a sidebar button and switch to that page."""

@@ -1,8 +1,8 @@
 import json
 from datetime import date
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtCore import QEvent, QMimeData, QPoint, Qt, Signal, QTimer
+from PySide6.QtGui import QColor, QDrag, QFont, QFontMetrics, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from ui_components import AppButton as QPushButton
+from ui_components import AppButton as QPushButton, outline_icon
 from sqlalchemy.exc import SQLAlchemyError
 
 from responsive_ui import (
@@ -46,6 +46,7 @@ from department_service import get_departments
 from room_service import get_rooms
 from semester_service import get_semesters
 from teacher_service import get_teachers
+from teacher_auth import AuthError
 
 from routine_plan_service import (
     bind_routine_plan,
@@ -57,17 +58,18 @@ from routine_plan_service import (
     update_routine_plan,
 )
 from routine_entry_service import (
-    WORKING_DAYS,
     get_routine_entries,
     get_semester_offering_stats,
+    get_offering_drop_options,
+    drop_course_offering,
     move_routine_session,
     place_course_offering,
     replace_routine_entry,
     swap_routine_sessions,
     unschedule_slot_session,
 )
-from routine_cell_dialog import RoutineCellDialog
-from routine_grid import RoutineGrid
+from routine_cell_dialog import RoutineCellDialog, ScheduledSessionPicker
+from routine_grid import MIME_TYPE, RoutineGrid
 from routines_page import (
     RoutinePdfPreview,
     build_routine_pdf,
@@ -83,6 +85,7 @@ from styles import (
     SUCCESS_BUTTON_STYLE,
     TABLE_STYLE,
     TITLE_STYLE,
+    ACCENT, BG_INSET, SECONDARY, TEXT,
 )
 
 INFO_STYLE = "color: #94a3b8; font-size: 13px; background: transparent;"
@@ -96,10 +99,13 @@ def semester_name(semester):
 
 
 class DraggableOfferingCard(QFrame):
+    drag_finished = Signal()
+
     def __init__(self, offering_data, parent=None):
         super().__init__(parent)
         self.offering_data = offering_data
         self.drag_start_pos = None
+        self.drag_running = False
 
         self.setObjectName("offeringCard")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
@@ -121,11 +127,7 @@ class DraggableOfferingCard(QFrame):
                 border-color: {"#10b981" if is_done else "#4f46e5"};
             }}
         """)
-        self.setCursor(
-            Qt.CursorShape.PointingHandCursor
-            if not is_done
-            else Qt.CursorShape.ArrowCursor
-        )
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
@@ -216,7 +218,7 @@ class DraggableOfferingCard(QFrame):
         scheduled = offering_data["scheduled_sessions"]
         weekly = offering_data["weekly_sessions"]
         consec_str = (
-            f"({offering_data['consecutive_slots']} slots/day)"
+            f"({offering_data['consecutive_slots']} slots/session)"
             if offering_data["consecutive_slots"] > 1
             else ""
         )
@@ -241,68 +243,92 @@ class DraggableOfferingCard(QFrame):
         )
         self.bottom_row.addWidget(self.status_lbl, 0, Qt.AlignmentFlag.AlignLeft)
 
-        self.drag_hint: QLabel | None = None
-        if not is_done:
-            self.bottom_row.addStretch(1)
-            self.drag_hint = QLabel('Drag to slot')
-            self.drag_hint.setSizePolicy(
-                QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
-            )
-            self.drag_hint.setStyleSheet(
-                "color: #93c5fd; font-size: 10px; font-style: italic;"
-                " background-color: transparent; border: none;"
-            )
-            self.bottom_row.addWidget(self.drag_hint, 0, Qt.AlignmentFlag.AlignLeft)
-        else:
-            self.bottom_row.addStretch(1)
+        self.bottom_row.addStretch(1)
+        self.drag_hint = QLabel('Drag to move' if is_done else 'Drag to slot')
+        self.drag_hint.setStyleSheet("color: #A7B4C8; font-size: 12px; background: transparent; border: none;")
+        self.bottom_row.addWidget(self.drag_hint, 0, Qt.AlignmentFlag.AlignLeft)
 
         layout.addLayout(self.bottom_row)
+        for label in self.findChildren(QLabel):
+            label.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+            self.drag_start_pos = self.mapFromGlobal(event.globalPosition().toPoint())
+        elif event.type() == QEvent.Type.MouseMove:
+            if self._maybe_drag(self.mapFromGlobal(event.globalPosition().toPoint()), event.buttons()):
+                return True
+        elif event.type() == QEvent.Type.MouseButtonRelease:
+            self.drag_start_pos = None
+        return super().eventFilter(watched, event)
 
     def mousePressEvent(self, event):
-        if (
-            event.button() == Qt.MouseButton.LeftButton
-            and self.offering_data["remaining_sessions"] > 0
-        ):
+        if event.button() == Qt.MouseButton.LeftButton:
             self.drag_start_pos = event.position().toPoint()
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
-        if (
-            not (event.buttons() & Qt.MouseButton.LeftButton)
-            or not self.drag_start_pos
-        ):
+        if not self._maybe_drag(event.position().toPoint(), event.buttons()):
             super().mouseMoveEvent(event)
-            return
 
-        if (
-            event.position().toPoint() - self.drag_start_pos
-        ).manhattanLength() < QApplication.startDragDistance():
-            super().mouseMoveEvent(event)
-            return
+    def mouseReleaseEvent(self, event):
+        self.drag_start_pos = None
+        super().mouseReleaseEvent(event)
 
-        from PySide6.QtCore import QMimeData
-        from PySide6.QtGui import QDrag
-
+    def _maybe_drag(self, position, buttons):
+        if (not self.isEnabled() or self.drag_running or self.drag_start_pos is None
+                or not (buttons & Qt.MouseButton.LeftButton)
+                or (position - self.drag_start_pos).manhattanLength() < QApplication.startDragDistance()):
+            return False
+        if type(self.offering_data.get("plan_id")) is not int:
+            return False
+        self.drag_start_pos = None
+        self.drag_running = True
         drag = QDrag(self)
         mime = QMimeData()
         payload = json.dumps({
             "source": "shelf",
             "offering_id": self.offering_data["offering_id"],
-            "course_code": self.offering_data["course_code"],
-            "short_name": self.offering_data.get("short_name", ""),
-            "consecutive": self.offering_data["consecutive_slots"],
+            "plan_id": self.offering_data["plan_id"],
         }).encode("utf-8")
-        mime.setData("application/x-routine-session", payload)
+        mime.setData(MIME_TYPE, payload)
         drag.setMimeData(mime)
+        drag.setPixmap(self.drag_preview())
+        drag.setHotSpot(QPoint(16, 16))
+        try:
+            drag.exec(Qt.DropAction.CopyAction | Qt.DropAction.MoveAction, Qt.DropAction.CopyAction)
+        finally:
+            self.drag_running = False
+            self.drag_start_pos = None
+            self.drag_finished.emit()
+        return True
 
-        drag.setPixmap(self.grab())
-        drag.setHotSpot(event.position().toPoint())
-
-        drag.exec(Qt.DropAction.CopyAction)
-        self.drag_start_pos = None
+    def drag_preview(self):
+        font = QApplication.font()
+        metrics = QFontMetrics(font)
+        width, height = 260, metrics.height() * 3 + 24
+        ratio = self.devicePixelRatioF()
+        pixmap = QPixmap(round(width * ratio), round(height * ratio))
+        pixmap.setDevicePixelRatio(ratio)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setBrush(QColor(BG_INSET))
+        painter.setPen(QPen(QColor(ACCENT), 1))
+        painter.drawRoundedRect(1, 1, width - 2, height - 2, 8, 8)
+        painter.setFont(font)
+        for index, value in enumerate((self.offering_data["course_code"],
+                                       f"{self.offering_data['teacher_code']} · {self.offering_data['teacher_name']}",
+                                       self.offering_data["course_category"])):
+            painter.setPen(QColor(TEXT if index == 0 else SECONDARY))
+            painter.drawText(12, 12 + metrics.ascent() + index * metrics.height(),
+                             metrics.elidedText(value, Qt.TextElideMode.ElideRight, width - 24))
+        painter.end()
+        return pixmap
 
 
 class OfferingShelfWidget(QWidget):
+    drag_finished = Signal()
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setMinimumWidth(0)
@@ -342,7 +368,7 @@ class OfferingShelfWidget(QWidget):
         )
         h_layout.addWidget(self.counter_label)
 
-        hint = QLabel("Drag any pending course directly onto a grid slot.")
+        hint = QLabel("Drag a course onto empty slots to place a session or move a scheduled one.")
         hint.setWordWrap(True)
         hint.setStyleSheet(
             "color: #64748b; font-size: 10px; font-style: italic;"
@@ -386,8 +412,12 @@ class OfferingShelfWidget(QWidget):
         while self.cards_layout.count():
             child = self.cards_layout.takeAt(0)
             if child.widget():
-                child.widget().hide()
-                child.widget().deleteLater()
+                old = child.widget()
+                old.hide()
+                if isinstance(old, DraggableOfferingCard) and old.drag_running:
+                    old.drag_finished.connect(old.deleteLater)
+                else:
+                    old.deleteLater()
 
         total_req = sum(item["weekly_sessions"] for item in stats)
         total_sched = sum(item["scheduled_sessions"] for item in stats)
@@ -410,6 +440,7 @@ class OfferingShelfWidget(QWidget):
 
         for item in stats:
             card = DraggableOfferingCard(item, self.cards_container)
+            card.drag_finished.connect(self.drag_finished.emit)
             prepare_page(card)
             self.cards_layout.addWidget(card)
 
@@ -691,7 +722,9 @@ class GeneratePage(QWidget):
 
         self.grid = RoutineGrid()
         self.grid.session_moved.connect(self.handle_session_moved)
-        self.grid.offering_dropped.connect(self.handle_offering_dropped)
+        self.grid.drop_handler = self.handle_offering_dropped
+        self.grid.drop_validator = self.preview_offering_drop
+        self.grid.drop_rejected.connect(lambda reason: self.selection_label.setText(f"Cannot drop: {reason}"))
         self.grid.unschedule_requested.connect(self.handle_unschedule_slot)
         self.grid.slot_clicked.connect(self.handle_slot_clicked)
         grid_col.addWidget(self.grid, 1)
@@ -713,6 +746,7 @@ class GeneratePage(QWidget):
 
         # Right column: Course Offerings Shelf
         self.shelf = OfferingShelfWidget()
+        self.shelf.drag_finished.connect(self.grid.table.clear_drop_feedback)
         workspace.addWidget(self.shelf, 1)
 
         layout.addLayout(workspace, 1)
@@ -787,15 +821,11 @@ class GeneratePage(QWidget):
             ]
 
             for column, value in enumerate(values):
-                display_val = (
-                    ("🟢 Published" if value == "Published" else "📝 Draft")
-                    if column == 6
-                    else value
-                )
-                item = QTableWidgetItem(display_val)
+                item = QTableWidgetItem(value)
                 if column == 0:
                     item.setData(Qt.ItemDataRole.UserRole, plan.id)
                 elif column == 6:
+                    item.setIcon(outline_icon('check' if value == 'Published' else 'edit'))
                     if value == "Published":
                         item.setBackground(QColor("#064e3b"))
                         item.setForeground(QColor("#6ee7b7"))
@@ -1144,6 +1174,7 @@ class GeneratePage(QWidget):
         self.load_selected_grid()
 
     def load_selected_grid(self):
+        self.grid.plan_id = self.selected_plan_id
         self.grid.reload_slots()
 
         plan = self.plan_records.get(self.selected_plan_id)
@@ -1165,7 +1196,7 @@ class GeneratePage(QWidget):
         department_code = department.code if department else "Unknown"
 
         is_draft = plan.status == "Draft"
-        status_badge = "📝 Draft" if is_draft else "🟢 Published (Locked — Return to Draft to edit)"
+        status_badge = "Draft" if is_draft else "Published (Locked — Return to Draft to edit)"
         self.plan_heading.setText(
             f"Routine: {plan.name}  [{status_badge}]\n"
             f"Department: {department_code}  •  Batch: {batch.name}  •  "
@@ -1199,7 +1230,7 @@ class GeneratePage(QWidget):
 
         for entry in entries:
             if (
-                entry.day_of_week not in WORKING_DAYS
+                entry.day_of_week not in self.grid.working_days
                 or entry.slot_number not in columns
             ):
                 continue
@@ -1282,7 +1313,7 @@ class GeneratePage(QWidget):
                 },
             )
 
-            row_idx = WORKING_DAYS.index(entry.day_of_week)
+            row_idx = self.grid.working_days.index(entry.day_of_week)
             col_idx = columns[entry.slot_number]
             self.grid.table.setItem(row_idx, col_idx, item)
 
@@ -1390,59 +1421,68 @@ class GeneratePage(QWidget):
                 self, "Cannot Move Class", f"Invalid move:\n\n{error}"
             )
 
-    def handle_offering_dropped(
-        self, offering_id: int, dst_day: str, dst_slot: int
-    ):
-        plan = self.plan_records.get(self.selected_plan_id)
-        if plan is None or plan.status != "Draft":
-            return
-
+    def preview_offering_drop(self, plan_id, offering_id, day, slot):
         try:
-            offerings = {item.id: item for item in get_course_offerings()}
-            courses = {item.id: item for item in get_courses()}
-            rooms = get_rooms()
+            if plan_id != self.selected_plan_id:
+                raise ValueError("Use the current routine's Course Offerings shelf.")
+            return get_offering_drop_options(plan_id, offering_id, day, slot)
+        except (ValueError, AuthError, SQLAlchemyError) as error:
+            return {"valid": False, "reason": str(error), "mode": "place", "consecutive_slots": 1}
 
-            offering = offerings.get(offering_id)
-            course = courses.get(offering.course_id) if offering else None
-
-            # Pick matching room
-            room_id = None
-            if course and course.course_category == "Lab":
-                lab_rooms = [
-                    r
-                    for r in rooms
-                    if r.room_type == "Lab"
-                    and r.department_id in (None, plan.department_id)
-                ]
-                if lab_rooms:
-                    room_id = lab_rooms[0].id
-            else:
-                theory_rooms = [
-                    r
-                    for r in rooms
-                    if r.room_type != "Lab"
-                    and r.department_id in (None, plan.department_id)
-                ]
-                if theory_rooms:
-                    room_id = theory_rooms[0].id
-
-            place_course_offering(
-                plan_id=plan.id,
-                semester_id=plan.semester_id,
-                offering_id=offering_id,
-                room_id=room_id,
-                day_of_week=dst_day,
-                starting_slot_number=dst_slot,
-            )
-            self.load_selected_grid()
+    def handle_offering_dropped(self, plan_id, offering_id, dst_day, dst_slot):
+        try:
+            if plan_id != self.selected_plan_id:
+                raise ValueError("This drag belongs to a different routine.")
+            options = get_offering_drop_options(plan_id, offering_id, dst_day, dst_slot)
+            if not options["valid"]:
+                raise ValueError(options["reason"])
+            source_entry = None
+            if options["mode"] == "move":
+                if len(options["sessions"]) == 1:
+                    source_entry = options["sessions"][0]["entry_id"]
+                else:
+                    picker = ScheduledSessionPicker(options["sessions"], f"{dst_day}, Slot {dst_slot}", self)
+                    try:
+                        if picker.exec() != QDialog.DialogCode.Accepted:
+                            self.selection_label.setText("Move cancelled.")
+                            return False
+                        source_entry = picker.selected_entry_id()
+                        if source_entry is None:
+                            raise ValueError("Choose a scheduled session to move.")
+                    finally:
+                        picker.deleteLater()
+            if plan_id != self.selected_plan_id:
+                raise ValueError("The open routine changed. Drag from its current shelf.")
+            drop_course_offering(plan_id, offering_id, dst_day, dst_slot, source_entry)
+            self._refresh_after_drop()
+            action = "Moved" if options["mode"] == "move" else "Placed"
             self.selection_label.setText(
-                f"✅ Placed {course.display_code or course.full_code} on {dst_day} Slot {dst_slot}!"
+                f"{action} one session on {dst_day}, Slot {dst_slot}.\n{self.shelf.counter_label.text()}"
             )
-        except Exception as error:
-            self.selection_label.setText(f"⚠️ Cannot place offering: {error}")
-            QMessageBox.warning(
-                self, "Cannot Place Offering", f"Invalid placement:\n\n{error}"
-            )
+            return True
+        except (ValueError, AuthError, SQLAlchemyError) as error:
+            self.selection_label.setText(f"Cannot drop offering: {error}")
+            QMessageBox.warning(self, "Cannot Drop Offering", str(error))
+            return False
+
+    def _refresh_after_drop(self):
+        table = self.grid.table
+        bars = (table.horizontalScrollBar(), table.verticalScrollBar(),
+                self.shelf.scroll.verticalScrollBar(), self.pages.currentWidget().verticalScrollBar())
+        positions = [bar.value() for bar in bars]
+        item = table.currentItem()
+        selected = item.data(Qt.ItemDataRole.UserRole) if item else None
+        self.load_selected_grid()
+
+        def restore():
+            if selected and selected.get("day") in self.grid.working_days:
+                column = next((i for i, slot in enumerate(self.grid.slots)
+                               if slot.number == selected.get("slot_number")), -1)
+                if column >= 0:
+                    table.setCurrentCell(self.grid.working_days.index(selected["day"]), column)
+            for bar, value in zip(bars, positions):
+                bar.setValue(value)
+        QTimer.singleShot(0, self, restore)
 
     def handle_unschedule_slot(self, day: str, slot: int):
         plan = self.plan_records.get(self.selected_plan_id)

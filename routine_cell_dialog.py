@@ -7,6 +7,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QComboBox,
     QDialogButtonBox,
+    QListWidget,
+    QListWidgetItem,
 )
 
 from responsive_ui import ResponsiveDialog as QDialog
@@ -15,7 +17,55 @@ from course_offering_service import get_course_offerings
 from course_service import get_courses
 from teacher_service import get_teachers
 from room_service import get_rooms
-from styles import PRIMARY_BUTTON_STYLE, CANCEL_BUTTON_STYLE
+from styles import PRIMARY_BUTTON_STYLE, CANCEL_BUTTON_STYLE, ACCENT_DIM, BG_INSET, BORDER, TEXT
+
+
+class ScheduledSessionPicker(QDialog):
+    """Choose a specific saved block after dropping a fully scheduled offering."""
+
+    def __init__(self, sessions, destination, parent=None):
+        super().__init__(parent)
+        self.scroll_body = False
+        self.setWindowTitle("Move scheduled session")
+        self.resize(520, 330)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 20, 20, 20)
+        heading = QLabel(f"Choose the session to move to {destination}.")
+        heading.setWordWrap(True)
+        layout.addWidget(heading)
+        self.sessions = QListWidget()
+        self.sessions.setWordWrap(True)
+        self.sessions.setStyleSheet(f"""
+            QListWidget {{ background: {BG_INSET}; color: {TEXT}; border: 1px solid {BORDER}; border-radius: 8px; }}
+            QListWidget::item {{ padding: 10px; }}
+            QListWidget::item:selected {{ background: {ACCENT_DIM}; }}
+        """)
+        for session in sessions:
+            label = (f"{session['day']} · {session['start_time']:%I:%M %p}–"
+                     f"{session['end_time']:%I:%M %p}\n{session['room']}")
+            item = QListWidgetItem(label)
+            item.setData(Qt.ItemDataRole.UserRole, session["entry_id"])
+            item.setToolTip(session.get("reason") or label)
+            if not session["valid"]:
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
+            self.sessions.addItem(item)
+        layout.addWidget(self.sessions, 1)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Ok)
+        self.move_button = self.buttons.button(QDialogButtonBox.StandardButton.Ok)
+        self.move_button.setText("Move session")
+        self.move_button.setStyleSheet(PRIMARY_BUTTON_STYLE)
+        self.move_button.setEnabled(False)
+        self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setStyleSheet(CANCEL_BUTTON_STYLE)
+        self.sessions.currentItemChanged.connect(
+            lambda current, previous: self.move_button.setEnabled(
+                current is not None and bool(current.flags() & Qt.ItemFlag.ItemIsEnabled)))
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        layout.addWidget(self.buttons)
+
+    def selected_entry_id(self):
+        item = self.sessions.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item is not None else None
 
 
 class RoutineCellDialog(QDialog):

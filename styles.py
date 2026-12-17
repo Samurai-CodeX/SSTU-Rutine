@@ -88,6 +88,15 @@ def _button(background, color, border, hover):
 PRIMARY_BUTTON_STYLE = _button(ACCENT, TEXT, ACCENT, ACCENT_HOVER)
 SECONDARY_BUTTON_STYLE = _button(BG_INSET, SECONDARY, BORDER, BG_CARD)
 CANCEL_BUTTON_STYLE = SECONDARY_BUTTON_STYLE
+DAY_BUTTON_STYLE = f'''
+QPushButton {{ background: {BG_INSET}; color: {MUTED}; border: 1px solid {BORDER};
+    border-radius: 8px; padding: 9px 12px; min-height: 20px; font-size: 13px; }}
+QPushButton:hover {{ background: {BG_CARD}; color: {TEXT}; border-color: {SECONDARY}; }}
+QPushButton:checked {{ background: {ACCENT_DIM}; color: {TEXT}; border-color: {ACCENT}; }}
+QPushButton:checked:hover {{ background: {ACCENT_DIM}; border-color: {SECONDARY}; }}
+QPushButton:focus {{ border-color: {TEXT}; }}
+QPushButton:disabled {{ background: {BG_INSET}; color: {MUTED}; border-color: {BORDER}; }}
+'''
 DANGER_BUTTON_STYLE = _button('transparent', DANGER, BORDER, '#392B3D')
 SUCCESS_BUTTON_STYLE = PRIMARY_BUTTON_STYLE
 START_BUTTON_STYLE = PRIMARY_BUTTON_STYLE
@@ -127,15 +136,15 @@ _LEGACY_COLORS = {
 }
 
 
-def theme_stylesheet(style):
+def theme_stylesheet(style, *, max_font_size=28, max_radius=12):
     """Resolve retained component styles through the same palette and type scale."""
     style = re.sub(r'qlineargradient\([^)]*\)', BG_CARD, style, flags=re.S)
     style = re.sub(r'#[0-9a-fA-F]{6}', lambda m: _LEGACY_COLORS.get(m[0].lower(), m[0]), style)
     style = re.sub(r'font-size:\s*(\d+(?:\.\d+)?)px',
-                   lambda m: f'font-size: {max(12, min(28, float(m[1]))):g}px', style)
+                   lambda m: f'font-size: {max(12, min(max_font_size, float(m[1]))):g}px', style)
     style = style.replace('font-weight: bold', 'font-weight: 600')
     style = re.sub(r'letter-spacing:[^;]+;', '', style)
-    style = re.sub(r'border-radius:\s*(\d+)px',lambda m:f'border-radius: {min(12,int(m[1]))}px',style)
+    style = re.sub(r'border-radius:\s*(\d+)px',lambda m:f'border-radius: {min(max_radius,int(m[1]))}px',style)
     if 'QPushButton' in style and 'QPushButton:focus' not in style:
         style += f'\nQPushButton:focus {{ border: 1px solid {ACCENT}; }}'
     return style

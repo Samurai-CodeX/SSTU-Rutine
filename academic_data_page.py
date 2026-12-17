@@ -1,9 +1,11 @@
 from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QWidget,
     QLabel,
     QVBoxLayout,
     QTabWidget,
+    QTabBar,
 )
 
 from responsive_ui import prepare_page, scroll_page
@@ -20,8 +22,33 @@ from schedule_settings_page import (
     create_schedule_settings_page,
 )
 from teacher_data_page import create_teacher_data_page
-from styles import DESCRIPTION_STYLE, TAB_STYLE, TITLE_STYLE
+from styles import ACCENT, BG_BASE, BORDER, SECONDARY, TEXT
 from ui_components import outline_icon
+
+
+ACADEMIC_TABS_STYLE = f'''
+QTabWidget::pane {{ border: none; border-top: 1px solid {BORDER}; background: transparent; }}
+QTabWidget::tab-bar {{ alignment: left; left: 0; }}
+QTabBar {{ background: transparent; }}
+QTabBar::tab {{ background: transparent; color: {SECONDARY}; border: 1px solid transparent;
+    border-radius: 8px; padding: 10px 22px; margin: 0 12px 8px 0; font-size: 17px; }}
+QTabBar::tab:selected {{ background: {ACCENT}; color: {TEXT}; font-weight: 600; }}
+QTabBar::tab:hover:!selected {{ background: #172A40; color: {TEXT}; }}
+QTabBar::tab:focus {{ border-color: {TEXT}; }}
+QTabBar QToolButton {{ background: {BG_BASE}; border: 1px solid {BORDER}; padding: 0; min-height: 0; min-width: 0; }}
+'''
+
+
+class AcademicTabBar(QTabBar):
+    """Native tabs with the reference's short dividers between destinations."""
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setPen(QPen(QColor(BORDER), 1))
+        for index in range(self.count() - 1):
+            rect = self.tabRect(index)
+            x = rect.right() - 5
+            painter.drawLine(x, rect.top() + 10, x, rect.bottom() - 17)
 
 
 class AcademicDataPage(QWidget):
@@ -34,20 +61,24 @@ class AcademicDataPage(QWidget):
 
         title = QLabel("Academic Data")
         title.setWordWrap(True)
-        title.setStyleSheet(TITLE_STYLE)
+        title.setProperty('themeMaximumFontSize', 36)
+        title.setStyleSheet(f'font-size: 34px; font-weight: 600; color: {TEXT}; background: transparent;')
         layout.addWidget(title)
         description = QLabel('Manage departments, batches and semesters for your academic structure.')
         description.setWordWrap(True)
-        description.setStyleSheet(DESCRIPTION_STYLE)
+        description.setStyleSheet(f'font-size: 16px; color: {SECONDARY}; background: transparent;')
         layout.addWidget(description)
 
         self.tabs = QTabWidget()
-        self.tabs.setStyleSheet(TAB_STYLE)
+        self.tabs.setTabBar(AcademicTabBar())
+        self.tabs.tabBar().setDrawBase(False)
+        self.tabs.setStyleSheet(ACADEMIC_TABS_STYLE)
         self.tabs.setUsesScrollButtons(True)
         self.tabs.tabBar().setExpanding(False)
         self.tabs.setElideMode(Qt.TextElideMode.ElideNone)
-        self.tabs.setIconSize(QSize(20,20))
+        self.tabs.setIconSize(QSize(24,24))
 
+        self.schedule_settings_page = create_schedule_settings_page()
         pages = [
             (
                 create_department_batch_setup_page(),
@@ -70,7 +101,7 @@ class AcademicDataPage(QWidget):
                 "Rooms",
             ),
             (
-                create_schedule_settings_page(),
+                self.schedule_settings_page,
                 "Schedule",
             ),
         ]

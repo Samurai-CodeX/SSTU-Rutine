@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from ui_components import AppButton as QPushButton
+from ui_components import AppButton as QPushButton, outline_icon
 from sqlalchemy.exc import SQLAlchemyError
 
 from responsive_ui import (
@@ -30,7 +30,8 @@ from department_service import get_departments
 from room_service import get_rooms
 from semester_service import get_semesters
 from teacher_service import get_teachers
-from routine_entry_service import WORKING_DAYS, get_routine_entries
+from routine_entry_service import get_routine_entries
+from schedule_service import DEFAULT_WORKING_DAYS, get_working_days
 from routine_plan_service import (
     delete_routine_plan,
     get_routine_plans,
@@ -92,9 +93,9 @@ class RoutinesPage(QWidget):
         mode_row.addWidget(self.mode_label)
 
         self.mode_combo = QComboBox()
-        self.mode_combo.addItem("📋 Batch / Plan Routine", "plan")
-        self.mode_combo.addItem("👩‍🏫 Teacher-wise Timetable", "teacher")
-        self.mode_combo.addItem("🏫 Room-wise Timetable", "room")
+        self.mode_combo.addItem(outline_icon('calendar'), "Batch / Plan Routine", "plan")
+        self.mode_combo.addItem(outline_icon('users'), "Teacher-wise Timetable", "teacher")
+        self.mode_combo.addItem(outline_icon('room'), "Room-wise Timetable", "room")
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
         mode_row.addWidget(self.mode_combo)
 
@@ -298,13 +299,9 @@ class RoutinesPage(QWidget):
         self.table.setCurrentCell(-1, -1)
         for row, (plan, values) in enumerate(rows):
             for column, value in enumerate(values):
-                display_val = (
-                    ("🟢 Published" if value == "Published" else "📝 Draft")
-                    if column == 6
-                    else value
-                )
-                item = QTableWidgetItem(display_val)
+                item = QTableWidgetItem(value)
                 if column == 6:
+                    item.setIcon(outline_icon('check' if value == 'Published' else 'edit'))
                     from PySide6.QtGui import QColor
                     if value == "Published":
                         item.setBackground(QColor("#064e3b"))
@@ -521,6 +518,7 @@ def routine_pdf_snapshot(plan_id):
         if batch is None or department is None or batch.department_id != department.id:
             raise ValueError("Assign this routine to a valid Batch/Semester before exporting.")
         slots, short_break, lunch_start, lunch_end = _timing(session)
+        working_days = get_working_days(session)
         slot_map = {slot.number: slot for slot in slots}
         entries = session.scalars(select(RoutineEntry).where(
             RoutineEntry.routine_plan_id == plan.id
@@ -533,7 +531,7 @@ def routine_pdf_snapshot(plan_id):
             if entry.semester_id != plan.semester_id:
                 raise ValueError("The routine contains a different Semester. Complete the migration first.")
             if (slot is None or slot.start_time != entry.start_time
-                    or slot.end_time != entry.end_time or entry.day_of_week not in WORKING_DAYS):
+                    or slot.end_time != entry.end_time or entry.day_of_week not in working_days):
                 raise ValueError(
                     "Saved class times differ from Schedule Settings. Restore the original "
                     "settings before previewing or exporting this routine."
@@ -574,6 +572,7 @@ def routine_pdf_snapshot(plan_id):
             "academic_session": plan.academic_session,
             "status": plan.status,
             "slots": list(slots),
+            "working_days": working_days,
             "short_break": short_break,
             "lunch_start": lunch_start,
             "lunch_end": lunch_end,
@@ -602,6 +601,7 @@ def teacher_pdf_snapshot(teacher_id: int, plan_ids: list[int] | None = None):
             raise ValueError(f"Teacher ID {teacher_id} was not found.")
         department = session.get(Department, teacher.department_id)
         slots, short_break, lunch_start, lunch_end = _timing(session)
+        working_days = get_working_days(session)
         slot_map = {slot.number: slot for slot in slots}
 
         stmt = (
@@ -629,7 +629,7 @@ def teacher_pdf_snapshot(teacher_id: int, plan_ids: list[int] | None = None):
                 slot is None
                 or slot.start_time != entry.start_time
                 or slot.end_time != entry.end_time
-                or entry.day_of_week not in WORKING_DAYS
+                or entry.day_of_week not in working_days
             ):
                 raise ValueError(
                     "Saved class times differ from Schedule Settings. Restore the original "
@@ -680,6 +680,7 @@ def teacher_pdf_snapshot(teacher_id: int, plan_ids: list[int] | None = None):
             "academic_session": session_label,
             "status": "Published" if acc.role != ROLE_ADMIN else "Active",
             "slots": list(slots),
+            "working_days": working_days,
             "short_break": short_break,
             "lunch_start": lunch_start,
             "lunch_end": lunch_end,
@@ -712,6 +713,7 @@ def room_pdf_snapshot(room_id: int, plan_ids: list[int] | None = None):
             else None
         )
         slots, short_break, lunch_start, lunch_end = _timing(session)
+        working_days = get_working_days(session)
         slot_map = {slot.number: slot for slot in slots}
 
         stmt = (
@@ -736,7 +738,7 @@ def room_pdf_snapshot(room_id: int, plan_ids: list[int] | None = None):
                 slot is None
                 or slot.start_time != entry.start_time
                 or slot.end_time != entry.end_time
-                or entry.day_of_week not in WORKING_DAYS
+                or entry.day_of_week not in working_days
             ):
                 raise ValueError(
                     "Saved class times differ from Schedule Settings. Restore the original "
@@ -785,6 +787,7 @@ def room_pdf_snapshot(room_id: int, plan_ids: list[int] | None = None):
             "academic_session": session_label,
             "status": "Active",
             "slots": list(slots),
+            "working_days": working_days,
             "short_break": short_break,
             "lunch_start": lunch_start,
             "lunch_end": lunch_end,
@@ -945,6 +948,7 @@ def build_routine_pdf(snapshot):
         # Bold start time for better scanability
         return f"<b>{clock(start)}</b><br/>{clock(end)}"
 
+    working_days = snapshot.get("working_days", DEFAULT_WORKING_DAYS)
     story = []
 
     # 1. Title + metadata (displayed inside a canvas-painted header panel)
@@ -972,7 +976,7 @@ def build_routine_pdf(snapshot):
         header.append(Paragraph(label, styles["head"]))
     rows = [header]
 
-    for day in WORKING_DAYS:
+    for day in working_days:
         row = [paragraph(day[:3].upper(), "day")]
         for _, kind, slot in columns:
             if kind == "lunch":
@@ -1009,7 +1013,7 @@ def build_routine_pdf(snapshot):
         colWidths=col_widths,
         repeatRows=1,
         hAlign="CENTER",
-        minRowHeights=[28] + [50] * len(WORKING_DAYS),
+        minRowHeights=[28] + [50] * len(working_days),
     )
     table_commands = [
         # Header
@@ -1038,7 +1042,7 @@ def build_routine_pdf(snapshot):
 
     # Merge consecutive Lab slots on the same day (without crossing lunch)
     lab_bg = colors.HexColor("#e0f2fe")
-    for row_idx, day in enumerate(WORKING_DAYS, start=1):
+    for row_idx, day in enumerate(working_days, start=1):
         col_idx = 1
         while col_idx <= len(columns):
             _, kind, slot = columns[col_idx - 1]

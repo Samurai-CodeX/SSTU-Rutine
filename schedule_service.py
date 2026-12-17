@@ -1,8 +1,10 @@
 from dataclasses import dataclass
 from datetime import time
+import json
 
+from sqlalchemy import func, select, text
 from database import SessionLocal
-from models import ScheduleSettings
+from models import RoutineEntry, ScheduleSettings
 from teacher_auth import require_admin
 
 
@@ -12,6 +14,55 @@ DEFAULT_CLASS_DURATION = 50
 DEFAULT_SHORT_BREAK = 10
 DEFAULT_LUNCH_START = time(13, 0)
 DEFAULT_LUNCH_END = time(13, 30)
+
+# These names are the persisted RoutineEntry weekday identifiers, not row indexes.
+WEEKDAYS = ("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
+DEFAULT_WORKING_DAYS = WEEKDAYS[:5]
+
+
+def validate_working_days(days) -> list[str]:
+    if not isinstance(days, (list, tuple)) or any(day not in WEEKDAYS for day in days):
+        raise ValueError("Select valid working days from Sunday to Saturday.")
+    if not days:
+        raise ValueError("Select at least one working day.")
+    return [day for day in WEEKDAYS if day in days]
+
+
+def get_working_days(session=None) -> list[str]:
+    """Read saved days in display order without changing their stored identifiers."""
+    if session is None:
+        with SessionLocal() as session:
+            return get_working_days(session)
+    settings = session.get(ScheduleSettings, 1)
+    if settings is None or settings.working_days is None:
+        return list(DEFAULT_WORKING_DAYS)
+    try:
+        return validate_working_days(json.loads(settings.working_days))
+    except (ValueError, TypeError) as error:
+        raise ValueError("Saved working days are invalid. Select the working days and save settings again.") from error
+
+
+def count_entries_outside_working_days(days, session=None) -> int:
+    days = validate_working_days(days)
+    if session is None:
+        with SessionLocal() as session:
+            return count_entries_outside_working_days(days, session)
+    return session.scalar(select(func.count()).select_from(RoutineEntry).where(
+        RoutineEntry.day_of_week.not_in(days)
+    ))
+
+
+def validate_working_day_change(days, session=None) -> list[str]:
+    days = validate_working_days(days)
+    affected = count_entries_outside_working_days(days, session)
+    if affected:
+        noun = "entry remains" if affected == 1 else "entries remain"
+        raise ValueError(
+            f"{affected} scheduled {noun} on unselected days. "
+            "Move or unschedule those entries before saving these working days. "
+            "Published routines must be returned to Draft before editing."
+        )
+    return days
 
 
 @dataclass(frozen=True)
@@ -198,6 +249,7 @@ def save_schedule_settings(
     short_break_minutes: int,
     lunch_start: time,
     lunch_end: time,
+    working_days: list[str] | None = None,
 ) -> int:
     """Validate and save the global schedule settings."""
 
@@ -212,6 +264,10 @@ def save_schedule_settings(
     )
 
     with SessionLocal() as session:
+        # Serialize the protection check with manual placement/move transactions.
+        session.execute(text("BEGIN IMMEDIATE"))
+        days = get_working_days(session) if working_days is None else working_days
+        days = validate_working_day_change(days, session)
         settings = session.get(
             ScheduleSettings,
             1,
@@ -245,6 +301,7 @@ def save_schedule_settings(
             settings.lunch_start = lunch_start
             settings.lunch_end = lunch_end
 
+        settings.working_days = json.dumps(days)
         session.commit()
 
         return settings.id

@@ -1,5 +1,5 @@
 """Department/batch hierarchy and contextual editors over the existing setup page."""
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QSizePolicy, QTabBar, QVBoxLayout, QWidget,
@@ -7,10 +7,67 @@ from PySide6.QtWidgets import (
 
 from responsive_ui import CardLayout, ContentStack, ResponsiveRow, WrappingLabel, prepare_page
 from styles import (
-    ACCENT, BG_CARD, BG_INSET, BORDER, DESCRIPTION_STYLE, SECTION_TITLE_STYLE,
-    TAB_STYLE, TEXT,
+    ACCENT, BORDER, DESCRIPTION_STYLE, SECTION_TITLE_STYLE,
+    PRIMARY_BUTTON_STYLE, SECONDARY_BUTTON_STYLE, SECONDARY, TEXT,
 )
 from ui_components import action_button, badge, icon_button, outline_icon
+
+
+SURFACE = '#172A40'
+INSET = '#122438'
+EDGE = '#3D556E'
+SEGMENTED_STYLE = f'''
+QTabBar {{ background: transparent; }}
+QTabBar::tab {{ background: {INSET}; color: {TEXT}; border: 1px solid {EDGE};
+    padding: 8px 18px; font-size: 16px; margin: 0; }}
+QTabBar::tab:first {{ border-top-left-radius: 8px; border-bottom-left-radius: 8px; }}
+QTabBar::tab:last {{ border-top-right-radius: 8px; border-bottom-right-radius: 8px; }}
+QTabBar::tab:selected {{ background: {ACCENT}; border-color: {ACCENT}; font-weight: 600; }}
+QTabBar::tab:hover:!selected {{ background: #233750; }}
+QTabBar::tab:focus {{ border-color: {TEXT}; }}
+QTabBar QToolButton {{ background: {INSET}; border: 1px solid {EDGE}; padding: 0; min-width: 0; min-height: 0; }}
+'''
+
+
+def structure_badge(text, *, code=False, semester=False):
+    widget = badge(text)
+    background = '#34426D' if code else '#343C68' if semester else '#293D55'
+    widget.setStyleSheet(f'background: {background}; color: {TEXT}; border: 1px solid {EDGE if semester else background}; '
+                        f'border-radius: 7px; padding: 4px 11px; font-size: {17 if code else 15}px; '
+                        f'font-weight: {600 if code or semester else 400};')
+    return widget
+
+
+def row_icon(name, size=24):
+    widget = QLabel()
+    widget.setFixedSize(size + 2, size + 2)
+    widget.setPixmap(outline_icon(name, '#C2D1E5').pixmap(size, size))
+    return widget
+
+
+def row_action(name, tooltip, callback):
+    widget = icon_button(name, tooltip, callback)
+    widget.setFixedSize(36, 36)
+    widget.setIconSize(QSize(20, 20))
+    widget.setStyleSheet(f'''QToolButton {{ background: {INSET}; border: 1px solid {EDGE};
+        border-radius: 8px; padding: 0; min-height: 0; min-width: 0; }}
+        QToolButton:hover {{ background: #283D57; border-color: {SECONDARY}; }}
+        QToolButton:focus {{ border-color: {ACCENT}; }}''')
+    return widget
+
+
+def vertical_divider():
+    widget = QFrame()
+    widget.setFixedSize(1, 28)
+    widget.setStyleSheet(f'background: {EDGE}; border: none;')
+    return widget
+
+
+class StructureHeading(WrappingLabel):
+    def sizeHint(self):
+        # Prefer one line when the row has room, while retaining native wrapping.
+        return QSize(self.fontMetrics().horizontalAdvance(self.text()) + 4,
+                     self.fontMetrics().height())
 
 
 class RowHeader(QFrame):
@@ -34,9 +91,9 @@ class ExpandableRow(QFrame):
         self.forced = False
         self.setObjectName('structureRow')
         self.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Preferred)
-        self.setStyleSheet(f'QFrame#structureRow {{ background: {BG_INSET if nested else BG_CARD}; border: 1px solid {BORDER}; border-radius: 12px; }} QFrame#structureRow[editing="true"] {{ border-color: {ACCENT}; }}')
+        self.setStyleSheet(f'QFrame#structureRow {{ background: {INSET if nested else SURFACE}; border: 1px solid {EDGE}; border-radius: 10px; }} QFrame#structureRow[editing="true"] {{ background: #1D294B; border: 2px solid {ACCENT}; }}')
         self.outer = QVBoxLayout(self)
-        self.outer.setContentsMargins(12 if nested else 16,12,12 if nested else 16,12)
+        self.outer.setContentsMargins(12 if nested else 16,8 if nested else 12,12 if nested else 16,8 if nested else 12)
         self.outer.setSpacing(10)
         self.header = RowHeader(self.toggle, self)
         self.header_layout = ResponsiveRow(self.header, breakpoint=600)
@@ -46,8 +103,8 @@ class ExpandableRow(QFrame):
         self.identity.setSpacing(12)
         self.chevron = icon_button('chevron-right',f'Expand {title}',self.toggle)
         self.identity.addWidget(self.chevron)
-        self.heading = WrappingLabel(title)
-        self.heading.setStyleSheet(f'font-size: 16px; font-weight: 600; color: {TEXT}; background: transparent;')
+        self.heading = StructureHeading(title)
+        self.heading.setStyleSheet(f'font-size: {18 if nested else 20}px; font-weight: 600; color: {TEXT}; background: transparent;')
         self.header_layout.addLayout(self.identity,1)
         self.outer.addWidget(self.header)
         self.editor_slot = QVBoxLayout()
@@ -56,7 +113,7 @@ class ExpandableRow(QFrame):
         self.body = QWidget()
         self.body.setStyleSheet('background: transparent;')
         self.body_layout = QVBoxLayout(self.body)
-        self.body_layout.setContentsMargins(10 if nested else 8,0,0,0)
+        self.body_layout.setContentsMargins(0 if nested else 6,0,0,0)
         self.body_layout.setSpacing(10)
         self.outer.addWidget(self.body)
         self.set_expanded(expanded)
@@ -75,7 +132,7 @@ class ExpandableRow(QFrame):
 
     def _update_expansion(self):
         shown = self.expanded or self.forced
-        self.body.setVisible(shown)
+        self.body.setVisible(shown and not self.property('inlineSemesterEditor'))
         self.chevron.setIcon(outline_icon('chevron-down' if shown else 'chevron-right'))
         self.chevron.setToolTip('Collapse row' if shown else 'Expand row')
         self.chevron.setEnabled(not self.forced)
@@ -99,14 +156,26 @@ class AcademicHierarchy(QWidget):
         root.addWidget(self)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0,0,0,0)
-        layout.setSpacing(20)
+        layout.setSpacing(16)
         self.tabs = QTabBar()
-        self.tabs.setStyleSheet(TAB_STYLE)
+        self.tabs.setStyleSheet(SEGMENTED_STYLE)
+        self.tabs.setDrawBase(False)
+        self.tabs.setIconSize(QSize(24,24))
         self.tabs.setExpanding(False)
         self.tabs.setUsesScrollButtons(True)
         for text,icon in [('Departments','department'),('Batches','users'),('Semesters','calendar'),('Detailed table','file')]:
             self.tabs.addTab(outline_icon(icon),text)
-        layout.addWidget(self.tabs)
+        # Keep the detailed view available without making it a fourth segment.
+        self.tabs.setTabVisible(3,False)
+        view_row = ResponsiveRow(breakpoint=600)
+        view_row.addWidget(self.tabs,1,Qt.AlignmentFlag.AlignLeft)
+        self.detailed_button = action_button('Detailed table','file')
+        self.detailed_button.setStyleSheet(SECONDARY_BUTTON_STYLE.replace('font-size: 13px','font-size: 14px'))
+        self.detailed_button.setCheckable(True)
+        self.detailed_button.clicked.connect(lambda:self.tabs.setCurrentIndex(3))
+        self.detailed_button.setToolTip('Open the detailed academic data table')
+        view_row.addWidget(self.detailed_button)
+        layout.addLayout(view_row)
         toolbar = ResponsiveRow()
         self.search = QLineEdit()
         self.search.setPlaceholderText('Search department, batch or semester…')
@@ -114,19 +183,32 @@ class AcademicHierarchy(QWidget):
         self.search.addAction(outline_icon('search'),QLineEdit.ActionPosition.LeadingPosition)
         page.filter_dept_combo.setAccessibleName('Filter academic structure by department')
         self.add_department = action_button('+ Department', primary=True)
+        self.search.setStyleSheet(f'font-size: 16px; background: {INSET}; border: 1px solid {EDGE}; border-radius: 8px; padding: 9px 12px;')
+        self.search.setMinimumHeight(42)
+        page.filter_dept_combo.setStyleSheet(f'font-size: 16px; background: {INSET}; border: 1px solid {EDGE}; border-radius: 8px; padding: 9px 12px;')
+        self.add_department.setStyleSheet(PRIMARY_BUTTON_STYLE.replace('font-size: 13px','font-size: 16px'))
+        self.add_department.setMinimumHeight(42)
         self.add_department.clicked.connect(lambda:self.open_editor('department'))
-        toolbar.addWidget(self.search,1)
-        toolbar.addWidget(page.filter_dept_combo)
-        toolbar.addWidget(self.add_department)
+        toolbar.addWidget(self.search,5)
+        filters = ResponsiveRow(breakpoint=0)
+        filters.setSpacing(18)
+        filters.addWidget(page.filter_dept_combo)
+        # The growing spacer positions Add at the right while the search and
+        # filter keep the reference's compact proportions on wider windows.
+        self.toolbar_space = QWidget()
+        self.toolbar_space.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Preferred)
+        filters.addWidget(self.toolbar_space,1)
+        filters.addWidget(self.add_department)
+        toolbar.addLayout(filters,5)
         layout.addLayout(toolbar)
         section = QHBoxLayout()
-        section_icon = QLabel()
-        section_icon.setPixmap(outline_icon('department').pixmap(24,24))
+        section_icon = row_icon('department',28)
         section.addWidget(section_icon)
         self.section_title = QLabel('Departments & batches')
-        self.section_title.setStyleSheet(SECTION_TITLE_STYLE)
+        self.section_title.setStyleSheet(f'font-size: 24px; font-weight: 600; color: {TEXT}; background: transparent;')
+        self.section_title.setWordWrap(True)
         section.addWidget(self.section_title)
-        section.addStretch()
+        section.setSpacing(16)
         separator = QFrame()
         separator.setFrameShape(QFrame.Shape.HLine)
         separator.setStyleSheet(f'background: {BORDER}; border: none;')
@@ -154,6 +236,7 @@ class AcademicHierarchy(QWidget):
         self.editor_title = WrappingLabel('Add department')
         self.editor_title.setStyleSheet(SECTION_TITLE_STYLE)
         editor_card.layout().insertWidget(0,self.editor_title)
+        editor_card.setStyleSheet(f'QFrame#setupCard {{ background: {SURFACE}; border: 1px solid #5A718D; border-radius: 9px; }}')
         self.editor_notice = QLabel()
         self.editor_notice.setWordWrap(True)
         self.editor_notice.setStyleSheet(DESCRIPTION_STYLE)
@@ -162,13 +245,26 @@ class AcademicHierarchy(QWidget):
         # A compact contextual semester editor: year, term, preview, then footer.
         semester_form = page.form_stack.widget(0).layout()
         field_row = semester_form.itemAt(0).layout()
-        field_row.card_width = 160
+        field_row.card_width = 140
         preview_pair = QVBoxLayout()
         preview_label = QLabel('Preview')
         preview_label.setStyleSheet(DESCRIPTION_STYLE)
         preview_pair.addWidget(preview_label)
-        preview_pair.addWidget(page.sem_preview_label)
+        preview_pair.addWidget(page.sem_preview_label,0,Qt.AlignmentFlag.AlignLeft)
         field_row.addLayout(preview_pair)
+        for index in range(field_row.count()):
+            pair = field_row.itemAt(index).layout()
+            if pair:
+                for item_index in range(pair.count()):
+                    widget = pair.itemAt(item_index).widget()
+                    if isinstance(widget,QLabel) and widget is not page.sem_preview_label:
+                        widget.setStyleSheet(f'font-size: 14px; color: {SECONDARY}; background: transparent;')
+        page.sem_preview_label.setProperty('badge',True)
+        page.sem_preview_label.setStyleSheet(f'background: #343C68; color: {TEXT}; border: 1px solid {ACCENT}; border-radius: 7px; padding: 5px 16px; font-size: 18px; font-weight: 600;')
+        for combo in (page.year_combo,page.sem_in_year_combo):
+            combo.setStyleSheet(f'font-size: 16px; background: {INSET}; border: 1px solid #657D97; border-radius: 7px; padding: 8px 12px;')
+        page.save_sem_btn.setStyleSheet(PRIMARY_BUTTON_STYLE.replace('font-size: 13px','font-size: 16px'))
+        page.cancel_sem_btn.setStyleSheet(SECONDARY_BUTTON_STYLE.replace('font-size: 13px','font-size: 16px'))
         old_actions = semester_form.itemAt(1).layout()
         for i in range(old_actions.count()):
             widget = old_actions.itemAt(i).widget()
@@ -177,14 +273,27 @@ class AcademicHierarchy(QWidget):
         semester_form.removeItem(old_actions)
         footer = QHBoxLayout()
         footer.addStretch()
-        footer.addWidget(page.cancel_sem_btn)
         footer.addWidget(page.save_sem_btn)
+        footer.addWidget(page.cancel_sem_btn)
         semester_form.removeItem(field_row)
         field_row.setParent(None)
         compact_row = ResponsiveRow(breakpoint=840)
+        self.semester_caption = WrappingLabel('+ Add semester')
+        self.semester_caption.setStyleSheet(f'font-size: 18px; font-weight: 600; color: {TEXT}; background: transparent;')
+        caption_cell = QWidget()
+        caption_cell.setSizePolicy(QSizePolicy.Policy.Preferred,QSizePolicy.Policy.Expanding)
+        caption_layout = QVBoxLayout(caption_cell)
+        caption_layout.setContentsMargins(0,0,0,0)
+        caption_layout.addStretch()
+        caption_layout.addWidget(self.semester_caption)
+        caption_layout.addStretch()
+        compact_row.addWidget(caption_cell)
         compact_row.addLayout(field_row, 1)
         compact_row.addLayout(footer)
         semester_form.addLayout(compact_row)
+        QWidget.setTabOrder(page.year_combo, page.sem_in_year_combo)
+        QWidget.setTabOrder(page.sem_in_year_combo, page.save_sem_btn)
+        QWidget.setTabOrder(page.save_sem_btn, page.cancel_sem_btn)
         editor_card.hide()
         self.stack = ContentStack()
         self.list_content = QWidget()
@@ -205,8 +314,16 @@ class AcademicHierarchy(QWidget):
         self.empty_add.clicked.connect(lambda:self.open_editor('department'))
         empty_layout.addWidget(self.empty_add,0,Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self.empty)
-        layout.addWidget(page.stats_badge)
-        page.stats_badge.setStyleSheet(DESCRIPTION_STYLE)
+        footer = QHBoxLayout()
+        footer.addWidget(row_icon('layers'))
+        footer.addWidget(page.stats_badge,1)
+        footer_divider = QFrame()
+        footer_divider.setFixedHeight(1)
+        footer_divider.setStyleSheet(f'background: {EDGE}; border: none;')
+        layout.addWidget(footer_divider)
+        layout.addLayout(footer)
+        page.stats_badge.setStyleSheet(f'font-size: 16px; color: {SECONDARY}; background: transparent;')
+        page.stats_badge.show()
         for label in detailed_table.findChildren(QLabel):
             if label.text() == 'Dept:':
                 label.hide()
@@ -220,6 +337,7 @@ class AcademicHierarchy(QWidget):
 
     def set_view(self, index):
         self.stack.setCurrentIndex(1 if index == 3 else 0)
+        self.detailed_button.setChecked(index==3)
         self.section_title.setText(['Departments & batches','Batches','Semesters','Detailed academic data'][index])
         self.apply_filter()
 
@@ -242,45 +360,58 @@ class AcademicHierarchy(QWidget):
         departments = self.page.department_records
         batches = self.page.batch_records
         semesters = self.page.semester_records
+        self.page.stats_badge.setText(f'{len(departments)} departments · {len(batches)} batches')
+        self.page.stats_badge.setToolTip(f'{len(semesters)} semesters')
         for dept in departments.values():
             row = ExpandableRow(dept.name,expanded=department_state.get(dept.id,False))
-            icon = QLabel()
-            icon.setPixmap(outline_icon('department').pixmap(24,24))
+            icon = row_icon('department',26)
             row.identity.addWidget(icon)
-            row.identity.addWidget(badge(dept.code))
-            row.identity.addWidget(row.heading,1)
+            row.identity.addWidget(structure_badge(dept.code,code=True))
+            row.identity.addWidget(vertical_divider())
+            row.identity.addWidget(row.heading)
             group = [batch for batch in batches.values() if batch.department_id==dept.id]
+            row.identity.addWidget(structure_badge(f'{len(group)} batch' + ('es' if len(group)!=1 else '')))
+            row.identity.addStretch(1)
             department_actions = QHBoxLayout()
-            department_actions.addWidget(badge(f'{len(group)} batch' + ('es' if len(group)!=1 else '')))
             add = action_button('+ Batch',primary=True)
+            add.setStyleSheet(PRIMARY_BUTTON_STYLE.replace('font-size: 13px','font-size: 16px'))
             add.clicked.connect(lambda _=False,key=dept.id:self.open_editor('batch',parent_id=key))
             department_actions.addWidget(add)
-            department_actions.addWidget(icon_button('more','Department actions',lambda _=False,key=dept.id:self.department_menu(key)))
+            department_actions.addWidget(row_action('more','Department actions',lambda _=False,key=dept.id:self.department_menu(key)))
             row.header_layout.addLayout(department_actions)
             row.batches = {}
             self.department_rows[dept.id] = row
             self.list_layout.addWidget(row)
             for batch in group:
                 child = ExpandableRow(batch.name,expanded=batch_state.get(batch.id,False),nested=True)
-                batch_icon = QLabel()
-                batch_icon.setPixmap(outline_icon('users').pixmap(20,20))
+                batch_icon = row_icon('users',24)
                 child.identity.addWidget(batch_icon)
                 child.identity.addWidget(child.heading,1)
                 session = batch.session_start_year or batch.admission_year
-                session_label = QLabel(f'Session: {session}–{session+1} · Admission: {batch.admission_year}')
+                session_label = QLabel(f'Session: {session}–{session+1}')
+                session_label.setToolTip(f'Admission: {batch.admission_year}')
                 session_label.setWordWrap(True)
-                session_label.setStyleSheet(DESCRIPTION_STYLE)
+                session_label.setStyleSheet(f'font-size: 15px; color: {SECONDARY}; background: transparent;')
                 metadata = ResponsiveRow(breakpoint=0)
-                metadata.addWidget(session_label,1)
+                session_row = QHBoxLayout()
+                session_row.addWidget(vertical_divider())
+                session_row.addWidget(row_icon('calendar',22))
+                session_row.addWidget(session_label,1)
+                metadata.addLayout(session_row,1)
                 terms = [sem for sem in semesters.values() if sem.batch_id==batch.id]
-                chips = CardLayout(card_width=64,max_columns=8)
+                chips = ResponsiveRow(breakpoint=0)
                 for sem in terms:
-                    chips.addWidget(badge(self.semester_code(sem)))
-                metadata.addLayout(chips)
+                    chips.addWidget(structure_badge(self.semester_code(sem),semester=True))
+                term_group = QHBoxLayout()
+                term_label = QLabel('Semesters:')
+                term_label.setStyleSheet(f'font-size: 15px; color: {SECONDARY}; background: transparent;')
+                term_group.addWidget(term_label)
+                term_group.addLayout(chips)
+                metadata.addLayout(term_group)
                 actions = QHBoxLayout()
                 actions.setSpacing(6)
-                actions.addWidget(icon_button('edit','Edit batch',lambda _=False,key=batch.id:self.open_editor('batch',key)))
-                actions.addWidget(icon_button('trash','Delete batch',lambda _=False,key=batch.id:self.page.delete_context('batch',key)))
+                actions.addWidget(row_action('edit','Edit batch',lambda _=False,key=batch.id:self.open_editor('batch',key)))
+                actions.addWidget(row_action('trash','Delete batch',lambda _=False,key=batch.id:self.page.delete_context('batch',key)))
                 child.header_layout.setStretch(0,0)
                 child.header_layout.addLayout(metadata,1)
                 child.header_layout.addLayout(actions)
@@ -319,6 +450,10 @@ class AcademicHierarchy(QWidget):
         return f'{year}-{term}'
 
     def apply_filter(self, *_):
+        # Combo boxes emit while load_all_data replaces the records. Filter
+        # once the existing refresh guard releases, with the rebuilt rows.
+        if self.page._guard:
+            return
         query = self.search.text().strip().casefold()
         department_id = self.page.filter_dept_combo.currentData()
         mode = self.tabs.currentIndex()
@@ -400,6 +535,8 @@ class AcademicHierarchy(QWidget):
         self.active_editor = (kind,key,parent_id)
         self.selected_key = (kind,key)
         self.editor_title.setText(f'{"Edit" if key is not None else "Add"} {kind}')
+        self.editor_title.setVisible(kind!='semester')
+        self.semester_caption.setText(f'+ {"Edit" if key is not None else "Add"} semester')
         self.editor_notice.setText('')
         self.editor_notice.hide()
         getattr(self.page,{'department':'save_dept_btn','batch':'save_batch_btn','semester':'save_sem_btn'}[kind]).setText('Save')
@@ -439,6 +576,8 @@ class AcademicHierarchy(QWidget):
         (target.editor_slot if target else self.editor_home).addWidget(self.editor_card)
         if target:
             target.setProperty('editing',True)
+            target.setProperty('inlineSemesterEditor',kind=='semester')
+            target._update_expansion()
             target.style().unpolish(target)
             target.style().polish(target)
         self.editor_card.show()
@@ -457,6 +596,8 @@ class AcademicHierarchy(QWidget):
         self.editor_card.hide()
         for row in [*self.department_rows.values(),*self.batch_rows.values()]:
             row.setProperty('editing',False)
+            row.setProperty('inlineSemesterEditor',False)
+            row._update_expansion()
             row.style().unpolish(row)
             row.style().polish(row)
         self.editor_home.addWidget(self.editor_card)

@@ -561,6 +561,14 @@ def migrate_teacher_accounts_table(connection, inspector):
     TeacherAuthManager._migrate_teacher_accounts(raw_conn)
 
 
+def migrate_schedule_settings(connection, inspector):
+    if "schedule_settings" not in inspector.get_table_names():
+        return
+    columns = {column["name"] for column in inspector.get_columns("schedule_settings")}
+    if "working_days" not in columns:
+        connection.execute(text("ALTER TABLE schedule_settings ADD COLUMN working_days VARCHAR(120)"))
+
+
 def migrate_database():
     with engine.begin() as connection:
         inspector = inspect(connection)
@@ -572,6 +580,7 @@ def migrate_database():
         migrate_routine_plans(connection, inspector)
         migrate_course_offerings(connection, inspector)
         migrate_teacher_accounts_table(connection, inspector)
+        migrate_schedule_settings(connection, inspector)
 
 
 def init_db():

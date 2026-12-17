@@ -54,11 +54,16 @@ class TestUISmoke(IsolatedDBTestCase):
         self.assertEqual(win.overview_page.stack.currentIndex(), 1)
         self.assertGreaterEqual(win.overview_page.pie_series.count(), 1)
         self.assertIn("Weekly workload: 3 classes", win.overview_page.teaching_summary_lbl.text())
+        self.assertEqual(win.overview_page.stat_labels["courses"].text(), "1")
+        self.assertEqual(win.overview_page.stat_labels["departments"].text(), "1")
+        self.assertFalse(win.overview_page.stat_cards["teachers"].isVisible())
+        self.assertFalse(win.overview_page.stat_cards["routines"].isVisible())
         self.assertFalse(win.nav_group.button(1).isVisible())
         self.assertTrue(win.nav_group.button(3).isVisible())
 
         # Admin login -> all 5 tabs & GeneratePage status badge
         win.teacher_auth_page._set_active_session(auth.login("ADM", "Admin1234"))
+        self.assertTrue(all(card.isVisible() for card in win.overview_page.stat_cards.values()))
         self.assertTrue(all(win.nav_group.button(i).isVisible() for i in range(5)))
         win._navigate_to(2)
         self.assertEqual(win.pages.currentIndex(), 2)

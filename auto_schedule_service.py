@@ -16,7 +16,8 @@ from models import (
     Semester,
     Teacher,
 )
-from routine_entry_service import WORKING_DAYS, _timing
+from routine_entry_service import _timing
+from schedule_service import get_working_days
 from teacher_auth import require_admin
 
 logger = logging.getLogger(__name__)
@@ -203,6 +204,8 @@ def auto_schedule_routine_plan(
     """
     require_admin()
     with SessionLocal() as session:
+        session.execute(text("BEGIN IMMEDIATE"))
+        working_days = get_working_days(session)
         plan = session.get(RoutinePlan, plan_id)
         if plan is None:
             raise ValueError("Routine plan not found.")
@@ -348,7 +351,7 @@ def auto_schedule_routine_plan(
 
             cand_list = []
 
-            for day in WORKING_DAYS:
+            for day in working_days:
                 for start_slot in slot_numbers:
                     if not is_valid_start_slot(start_slot, consec):
                         continue
@@ -385,7 +388,7 @@ def auto_schedule_routine_plan(
                 model.Add(placed_vars[s_idx] == 0)
 
         # Batch constraint: At most one class per slot for this batch
-        for day in WORKING_DAYS:
+        for day in working_days:
             for slot_num in slot_numbers:
                 occupants = []
                 for (s_idx, d, start_slot, _r), v in cand_vars.items():
@@ -398,7 +401,7 @@ def auto_schedule_routine_plan(
         # Teacher constraint: Teacher cannot teach 2 classes at once
         unique_teachers = set(s["teacher_id"] for s in sessions_to_schedule)
         for t_id in unique_teachers:
-            for day in WORKING_DAYS:
+            for day in working_days:
                 for slot_num in slot_numbers:
                     t_occupants = []
                     for (s_idx, d, start_slot, _r), v in cand_vars.items():
@@ -414,7 +417,7 @@ def auto_schedule_routine_plan(
 
         # Room constraint: Room cannot host 2 classes at once
         for r_id in theory_rooms + lab_rooms:
-            for day in WORKING_DAYS:
+            for day in working_days:
                 for slot_num in slot_numbers:
                     r_occupants = []
                     for (s_idx, d, start_slot, room_id), v in cand_vars.items():
@@ -430,8 +433,8 @@ def auto_schedule_routine_plan(
         offering_ids = set(s["offering_id"] for s in sessions_to_schedule)
         for off_id in offering_ids:
             off_sessions = [s for s in sessions_to_schedule if s["offering_id"] == off_id]
-            if len(off_sessions) <= len(WORKING_DAYS):
-                for day in WORKING_DAYS:
+            if len(off_sessions) <= len(working_days):
+                for day in working_days:
                     day_sessions = [
                         v for (s_idx, d, _start_slot, _r), v in cand_vars.items()
                         if sessions_to_schedule[s_idx]["offering_id"] == off_id and d == day
@@ -439,10 +442,10 @@ def auto_schedule_routine_plan(
                     if len(day_sessions) > 1:
                         model.Add(sum(day_sessions) <= 1)
 
-        # 2. Maximum 1 Lab class per day for this batch if total labs <= len(WORKING_DAYS)
+        # 2. Maximum 1 Lab class per day for this batch if total labs <= len(working_days)
         lab_sessions = [s for s in sessions_to_schedule if s["category"] == "Lab"]
-        if len(lab_sessions) <= len(WORKING_DAYS):
-            for day in WORKING_DAYS:
+        if len(lab_sessions) <= len(working_days):
+            for day in working_days:
                 day_lab_vars = [
                     v for (s_idx, d, _start_slot, _r), v in cand_vars.items()
                     if sessions_to_schedule[s_idx]["category"] == "Lab" and d == day
@@ -454,7 +457,7 @@ def auto_schedule_routine_plan(
         # Spread sessions of the same course offering across different days
         offering_day_penalties = []
         for off_id in offering_ids:
-            for day in WORKING_DAYS:
+            for day in working_days:
                 day_sessions = []
                 for (s_idx, d, _start_slot, _r), v in cand_vars.items():
                     if (

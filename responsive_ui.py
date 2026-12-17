@@ -10,7 +10,7 @@ from styles import theme_stylesheet
 from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
-    QLayout, QLabel, QScrollArea, QSizePolicy, QStackedWidget,
+    QLayout, QLabel, QScrollArea, QSizePolicy, QStackedLayout,
     QStyledItemDelegate, QTableWidget, QToolTip, QVBoxLayout, QWidget, QWidgetItem,
 )
 
@@ -237,10 +237,10 @@ class CardLayout(ResponsiveRow):
             y += height + self.spacing()
 
 
-class ContentStack(QStackedWidget):
-    """Hidden pages must not impose their minimum size on the current page."""
+class _ContentStackLayout(QStackedLayout):
+    """Measure the active page, including native layout height-for-width calls."""
 
-    def minimumSizeHint(self):
+    def minimumSize(self):
         return QSize(0, 0)
 
     def sizeHint(self):
@@ -256,6 +256,54 @@ class ContentStack(QStackedWidget):
         if widget and widget.hasHeightForWidth():
             return widget.heightForWidth(width)
         return self.sizeHint().height()
+
+
+class ContentStack(QWidget):
+    """Native stacked pages whose hidden forms do not reserve visible space."""
+
+    currentChanged = Signal(int)
+    widgetRemoved = Signal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._stack = _ContentStackLayout(self)
+        self._stack.setContentsMargins(0, 0, 0, 0)
+        self._stack.currentChanged.connect(self.currentChanged.emit)
+        self._stack.widgetRemoved.connect(self.widgetRemoved.emit)
+
+    def minimumSizeHint(self):
+        return QSize(0, 0)
+
+    def addWidget(self, widget):
+        return self._stack.addWidget(widget)
+
+    def insertWidget(self, index, widget):
+        return self._stack.insertWidget(index, widget)
+
+    def removeWidget(self, widget):
+        self._stack.removeWidget(widget)
+
+    def count(self):
+        return self._stack.count()
+
+    def currentIndex(self):
+        return self._stack.currentIndex()
+
+    def currentWidget(self):
+        return self._stack.currentWidget()
+
+    def indexOf(self, widget):
+        return self._stack.indexOf(widget)
+
+    def widget(self, index):
+        return self._stack.widget(index)
+
+    def setCurrentIndex(self, index):
+        self._stack.setCurrentIndex(index)
+        self.updateGeometry()
+
+    def setCurrentWidget(self, widget):
+        self.setCurrentIndex(self.indexOf(widget))
 
 
 class DragScrollArea(QScrollArea):
@@ -425,6 +473,9 @@ def prepare_page(page):
 
 
 def update_table_metrics(table):
+    if table.property("welcomeSample"):
+        table.update_metrics()
+        return
     header = table.horizontalHeader()
     header.setMinimumSectionSize(round((160 if table.property("timetable") else 96) * font_scale()))
     header.setMaximumSectionSize(round(480 * font_scale()))
@@ -450,7 +501,9 @@ def _scale_style(obj):
     source = obj.property("responsiveSourceStyle") if style == previous else style
     if not source:
         return
-    themed = theme_stylesheet(source)
+    themed = theme_stylesheet(source,
+                             max_font_size=obj.property("themeMaximumFontSize") or 28,
+                             max_radius=obj.property("themeMaximumRadius") or 12)
     if isinstance(obj, QLabel) and not obj.property("badge") and "border-radius" not in themed:
         themed = re.sub(r"background(?:-color)?:[^;{}]+;", "background: transparent;", themed)
     scaled = re.sub(r"font-size:\s*(\d+(?:\.\d+)?)px", lambda m:

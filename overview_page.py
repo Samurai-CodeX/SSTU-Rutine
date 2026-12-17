@@ -9,8 +9,9 @@ from PySide6.QtCore import (
     QPropertyAnimation,
     Qt,
     QTimer,
+    Signal,
 )
-from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QFrame,
     QGraphicsDropShadowEffect,
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from schedule_service import get_working_days
 from ui_components import AppButton as QPushButton, outline_icon
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -37,14 +39,12 @@ from responsive_ui import (
     scroll_page,
 )
 
-from config import APP_NAME, get_logo_path
 from profile_photo_widgets import CircularAvatar, account_initials
 from course_offering_service import get_course_offerings
 from course_service import get_courses
 from department_service import get_departments
 from room_service import get_rooms
 from routine_entry_service import (
-    WORKING_DAYS,
     get_current_slots,
     get_routine_entries,
 )
@@ -55,7 +55,6 @@ from schedule_service import (
     get_schedule_settings,
 )
 from styles import (
-    CANCEL_BUTTON_STYLE,
     DANGER_BUTTON_STYLE,
     PRIMARY_BUTTON_STYLE,
     SECONDARY_BUTTON_STYLE,
@@ -63,6 +62,7 @@ from styles import (
 )
 from teacher_auth import ROLE_ADMIN
 from teacher_service import get_teachers
+from welcome_page import BentoWelcomePage
 
 
 CARD_STYLE_DARK = """
@@ -131,9 +131,11 @@ DEPT_PALETTE = [
 
 class OverviewPage(QWidget):
     """Dual-mode Overview page:
-    - Index 0 (Logged-out): App branding, logo, purpose, and bottom Teacher Login prompt.
+    - Index 0 (Logged-out): Bento Welcome and Teacher Portal entry points.
     - Index 1 (Logged-in): Personalized Teacher Dashboard with live academic stats & shortcuts.
     """
+
+    auth_requested = Signal(int)
 
     def __init__(
         self,
@@ -166,183 +168,9 @@ class OverviewPage(QWidget):
 
     # ── Logged-Out Landing View ───────────────────────────────────────────
     def _build_logged_out_view(self) -> QWidget:
-        page = QWidget()
-        outer = QVBoxLayout(page)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(20)
-
-        # Hero Card: Logo + App Name + Purpose
-        hero = QFrame()
-        hero.setObjectName("hero_card")
-        hero.setStyleSheet("""
-            QFrame#hero_card {
-                background: qlineargradient(
-                    x1:0, y1:0, x2:1, y2:1,
-                    stop:0 #1e1b4b,
-                    stop:0.55 #1a2540,
-                    stop:1 #0f172a
-                );
-                border: 1px solid #334155;
-                border-radius: 20px;
-            }
-        """)
-
-        hero_layout = QVBoxLayout(hero)
-        hero_layout.setContentsMargins(24, 24, 24, 24)
-        hero_layout.setSpacing(0)
-
-        # Top row: Logo + Badge
-        brand_row = ResponsiveRow()
-        brand_row.setSpacing(18)
-
-        logo_lbl = QLabel()
-        logo_lbl.setStyleSheet("background: transparent; border: none;")
-        logo_path = get_logo_path("dark")
-        if logo_path.exists():
-            pixmap = QPixmap(str(logo_path)).scaled(
-                72,
-                72,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            logo_lbl.setPixmap(pixmap)
-        else:
-            logo_lbl.setText("📅")
-            logo_lbl.setStyleSheet(
-                "font-size: 46px; background: transparent; border: none;"
-            )
-        brand_row.addWidget(logo_lbl)
-
-        badge_col = QVBoxLayout()
-        badge_col.setSpacing(6)
-        badge = QLabel('University Routine & Schedule Manager')
-        badge.setMinimumHeight(28)
-        badge.setStyleSheet("""
-            QLabel {
-                background-color: #312e81;
-                color: #a5b4fc;
-                border: 1px solid #4338ca;
-                border-radius: 14px;
-                padding: 4px 16px;
-                font-size: 12px;
-                font-weight: bold;
-            }
-        """)
-        badge_row = QHBoxLayout()
-        badge_row.addWidget(badge)
-        badge_row.addStretch()
-        badge_col.addLayout(badge_row)
-
-        app_title = QLabel(APP_NAME)
-        app_title.setStyleSheet(
-            "font-size: 38px; font-weight: bold; color: #f1f5f9;"
-            " background: transparent; border: none;"
-        )
-        badge_col.addWidget(app_title)
-        brand_row.addLayout(badge_col, 1)
-
-        hero_layout.addLayout(brand_row)
-        hero_layout.addSpacing(22)
-
-        # Purpose of the app
-        purpose_title = QLabel("About this Application")
-        purpose_title.setStyleSheet(
-            "color: #c7d2fe; font-size: 14px; font-weight: bold;"
-            " background: transparent; border: none;"
-        )
-        hero_layout.addWidget(purpose_title)
-        hero_layout.addSpacing(6)
-
-        subtitle = QLabel(
-            f"{APP_NAME} helps university departments organize batches, courses, "
-            "teachers, and classrooms, automatically generate conflict-free weekly "
-            "class routines with OR-Tools, fine-tune schedules via drag-and-drop, "
-            "and export print-ready A4 PDFs."
-        )
-        subtitle.setWordWrap(True)
-        subtitle.setStyleSheet(
-            "color: #94a3b8; font-size: 14px; background: transparent; border: none;"
-        )
-        hero_layout.addWidget(subtitle)
-        hero_layout.addSpacing(24)
-
-        # Feature pills
-        pills_row = CardLayout(card_width=220)
-        pills_row.setSpacing(10)
-        for icon, text in [
-            ("🤖", "OR-Tools Auto-Scheduler"),
-            ("📅", "Drag & Drop Grid"),
-            ("🧪", "Lab & Theory Rules"),
-            ("📄", "A4 PDF Export"),
-        ]:
-            pill = QLabel(f"{icon}  {text}")
-            pill.setStyleSheet("""
-                QLabel {
-                    background-color: #0f172a;
-                    color: #94a3b8;
-                    border: 1px solid #334155;
-                    border-radius: 20px;
-                    padding: 6px 14px;
-                    font-size: 11px;
-                }
-            """)
-            pills_row.addWidget(pill)
-        pills_row.addStretch()
-        hero_layout.addLayout(pills_row)
-
-        outer.addWidget(hero)
-        outer.addStretch(1)
-
-        # Bottom Teacher Login Request Card
-        login_prompt_card = QFrame()
-        login_prompt_card.setObjectName("dashCard")
-        login_prompt_card.setStyleSheet("""
-            QFrame#dashCard {
-                background-color: #1e293b;
-                border: 1px solid #334155;
-                border-left: 4px solid #6366f1;
-                border-radius: 14px;
-            }
-        """)
-        lp_layout = ResponsiveRow(login_prompt_card)
-        lp_layout.setContentsMargins(28, 22, 28, 22)
-        lp_layout.setSpacing(16)
-
-        lp_text_col = QVBoxLayout()
-        lp_text_col.setSpacing(4)
-        lp_heading = QLabel('Sign in to access your Teacher Dashboard')
-        lp_heading.setStyleSheet(
-            "color: #f1f5f9; font-size: 15px; font-weight: bold;"
-            " background: transparent; border: none;"
-        )
-        lp_text_col.addWidget(lp_heading)
-
-        lp_desc = QLabel(
-            "Log in with your teacher account or register a new profile in Teacher Portal."
-        )
-        lp_desc.setWordWrap(True)
-        lp_desc.setStyleSheet(
-            "color: #94a3b8; font-size: 12px; background: transparent; border: none;"
-        )
-        lp_text_col.addWidget(lp_desc)
-        lp_layout.addLayout(lp_text_col, 1)
-
-        login_cta_btn = QPushButton("🔑  Login as Teacher →")
-        login_cta_btn.setStyleSheet(PRIMARY_BUTTON_STYLE)
-        login_cta_btn.setMinimumHeight(42)
-        login_cta_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        login_cta_btn.clicked.connect(lambda: self._go_to(4))
-        lp_layout.addWidget(login_cta_btn)
-
-        close_btn = QPushButton("Close App")
-        close_btn.setStyleSheet(CANCEL_BUTTON_STYLE)
-        close_btn.setMinimumHeight(42)
-        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        close_btn.clicked.connect(self.on_close_callback)
-        lp_layout.addWidget(close_btn)
-
-        outer.addWidget(login_prompt_card)
-        return scroll_page(page)
+        self.welcome_page = BentoWelcomePage()
+        self.welcome_page.auth_requested.connect(self.auth_requested.emit)
+        return scroll_page(self.welcome_page)
 
     # ── Logged-In Teacher Dashboard View ──────────────────────────────────
     def _build_dashboard_view(self) -> QWidget:
@@ -404,6 +232,8 @@ class OverviewPage(QWidget):
         # Live Stat Cards Row
         stats_row = CardLayout(card_width=180)
         stats_row.setSpacing(14)
+        self.stats_row = stats_row
+        self.stat_cards: dict[str, QFrame] = {}
         self.stat_labels: dict[str, QLabel] = {}
 
         for key, icon, label in [
@@ -415,6 +245,7 @@ class OverviewPage(QWidget):
             card = QFrame()
             card.setObjectName("dashCard")
             card.setStyleSheet(CARD_STYLE_DARK)
+            self.stat_cards[key] = card
             c_layout = QVBoxLayout(card)
             c_layout.setContentsMargins(20, 16, 20, 16)
             c_layout.setSpacing(4)
@@ -852,6 +683,9 @@ class OverviewPage(QWidget):
     # ── State & Refresh ───────────────────────────────────────────────────
     def set_teacher(self, teacher) -> None:
         """Switch Overview between Logged-Out landing (None) and Teacher Dashboard."""
+        previous = self.current_teacher
+        if teacher is not None and (previous is None or (previous.id, previous.role) != (teacher.id, teacher.role)):
+            self.stack.setCurrentIndex(0)
         self.current_teacher = teacher
         if teacher is None:
             self.dash_avatar.set_image(None)
@@ -881,6 +715,15 @@ class OverviewPage(QWidget):
     def refresh_dashboard_data(self) -> None:
         if self.current_teacher is None:
             return
+        is_admin = self.current_teacher.role == ROLE_ADMIN
+        for key, card in self.stat_cards.items():
+            card.setVisible(is_admin or key in ("departments", "courses"))
+        self.stats_row.max_columns = 4 if is_admin else 2
+        self.stats_row.invalidate()
+        if not is_admin:
+            # A failed refresh must not leave another account's totals visible.
+            self.stat_labels["departments"].setText("0")
+            self.stat_labels["courses"].setText("0")
         try:
             departments = get_departments()
             teachers = get_teachers()
@@ -898,10 +741,11 @@ class OverviewPage(QWidget):
             else [p for p in plans if p.status == "Published"]
         )
 
-        self.stat_labels["departments"].setText(str(len(departments)))
-        self.stat_labels["teachers"].setText(str(len(teachers)))
-        self.stat_labels["courses"].setText(str(len(courses)))
-        self.stat_labels["routines"].setText(str(len(visible_plans)))
+        if is_admin:
+            self.stat_labels["departments"].setText(str(len(departments)))
+            self.stat_labels["teachers"].setText(str(len(teachers)))
+            self.stat_labels["courses"].setText(str(len(courses)))
+            self.stat_labels["routines"].setText(str(len(visible_plans)))
 
         # Match logged-in account to its academic Teacher record via stable teacher_id.
         # Unmatched or ambiguous accounts keep teacher_id=None and are never guessed.
@@ -911,6 +755,12 @@ class OverviewPage(QWidget):
             if linked_teacher_id is not None
             else None
         )
+        my_offerings = [o for o in offerings if matched is not None and o.teacher_id == matched.id]
+        if not is_admin:
+            my_course_ids = {offering.course_id for offering in my_offerings}
+            my_courses = [course for course in courses if course.id in my_course_ids]
+            self.stat_labels["courses"].setText(str(len(my_courses)))
+            self.stat_labels["departments"].setText(str(len({course.department_id for course in my_courses})))
 
         if matched is None:
             self._scheduled_items = []
@@ -948,7 +798,6 @@ class OverviewPage(QWidget):
         room_map = {r.id: r for r in rooms}
         dept_map = {d.id: d for d in departments}
 
-        my_offerings = [o for o in offerings if o.teacher_id == matched.id]
         total_weekly = sum(o.weekly_sessions for o in my_offerings)
         total_slots = sum(o.weekly_sessions * o.consecutive_slots for o in my_offerings)
         try:
@@ -1063,8 +912,8 @@ class OverviewPage(QWidget):
 
         if not entries_today:
             if empty_message is None:
-                if today_name not in WORKING_DAYS:
-                    empty_message = f"No classes today — {today_name} is a weekend."
+                if today_name not in get_working_days():
+                    empty_message = f"No classes today — {today_name} is not a working day."
                 else:
                     empty_message = f"No classes assigned to you on {today_name}."
             empty_lbl = QLabel(empty_message)
@@ -1241,7 +1090,8 @@ class OverviewPage(QWidget):
                 lb_layout = QVBoxLayout(lunch_box)
                 lb_layout.setContentsMargins(4, 6, 4, 6)
                 lb_layout.setSpacing(2)
-                lb_icon = QLabel("🍽️")
+                lb_icon = QLabel()
+                lb_icon.setPixmap(outline_icon('clock').pixmap(16, 16))
                 lb_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 lb_icon.setStyleSheet("font-size: 13px; background: transparent; border: none;")
                 lb_txt = QLabel("Lunch")

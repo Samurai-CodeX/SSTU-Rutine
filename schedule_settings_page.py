@@ -1,6 +1,8 @@
 from datetime import time
 
-from PySide6.QtCore import QTime
+from PySide6.QtCore import QTime, Qt, Signal
+from PySide6.QtGui import QIcon
+from sqlalchemy.exc import SQLAlchemyError
 from PySide6.QtWidgets import (
     QWidget,
     QLabel,
@@ -10,7 +12,7 @@ from PySide6.QtWidgets import (
     QTimeEdit,
     QSpinBox,
 )
-from ui_components import AppButton as QPushButton
+from ui_components import AppButton as QPushButton, outline_icon
 
 from responsive_ui import MEDIUM, ResponsiveRow, CardLayout, prepare_page
 
@@ -21,17 +23,22 @@ from schedule_service import (
     DEFAULT_LUNCH_END,
     DEFAULT_LUNCH_START,
     DEFAULT_SHORT_BREAK,
+    WEEKDAYS,
     format_time,
     generate_slots,
     get_schedule_settings,
+    get_working_days,
     save_schedule_settings,
+    validate_working_day_change,
 )
 from styles import (
     CARD_STYLE,
     PRIMARY_BUTTON_STYLE,
     TITLE_STYLE,
     SECTION_TITLE_STYLE,
+    DAY_BUTTON_STYLE,
 )
+from teacher_auth import AuthError, ROLE_ADMIN, get_active_account
 
 
 SUMMARY_STYLE = """
@@ -129,6 +136,8 @@ def qtime_to_python(value: QTime) -> time:
 
 
 class ScheduleSettingsPage(QWidget):
+    settings_saved = Signal()
+
     def __init__(self):
         super().__init__()
 
@@ -167,9 +176,8 @@ class ScheduleSettingsPage(QWidget):
         prepare_page(self)
 
     def create_settings_card(self) -> QGroupBox:
-        from routine_entry_service import WORKING_DAYS
         from styles import DESCRIPTION_STYLE, SECTION_TITLE_STYLE
-        from ui_components import action_button, badge
+        from ui_components import action_button
         settings_card = QGroupBox("Schedule rules")
         settings_card.setStyleSheet(CARD_STYLE)
         layout = QVBoxLayout(settings_card)
@@ -178,14 +186,32 @@ class ScheduleSettingsPage(QWidget):
         days_title = QLabel("Working days")
         days_title.setStyleSheet(SECTION_TITLE_STYLE)
         layout.addWidget(days_title)
-        days = CardLayout(card_width=76,max_columns=5)
-        for day in WORKING_DAYS:
-            days.addWidget(badge(day[:3]))
+        days = CardLayout(card_width=76, max_columns=7)
+        self.day_buttons = {}
+        for day in WEEKDAYS:
+            button = QPushButton(day[:3])
+            button.setCheckable(True)
+            button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            button.setAccessibleName(day)
+            button.setToolTip(day)
+            button.setStyleSheet(DAY_BUTTON_STYLE)
+            button.toggled.connect(lambda checked, current=button: self._day_toggled(current, checked))
+            self.day_buttons[day] = button
+            days.addWidget(button)
         layout.addLayout(days)
-        note = QLabel("Working days follow the existing scheduling rules.")
+        note = QLabel("Select the days available for scheduling.")
         note.setWordWrap(True)
         note.setStyleSheet(DESCRIPTION_STYLE)
         layout.addWidget(note)
+        self.working_days_summary = QLabel()
+        self.working_days_summary.setWordWrap(True)
+        self.working_days_summary.setStyleSheet(DESCRIPTION_STYLE)
+        layout.addWidget(self.working_days_summary)
+        self.working_days_error = QLabel()
+        self.working_days_error.setWordWrap(True)
+        self.working_days_error.setStyleSheet(ERROR_STYLE)
+        self.working_days_error.hide()
+        layout.addWidget(self.working_days_error)
         timing_title = QLabel("Class-slot timing")
         timing_title.setStyleSheet(SECTION_TITLE_STYLE)
         layout.addWidget(timing_title)
@@ -336,6 +362,7 @@ class ScheduleSettingsPage(QWidget):
         self.loading_values = True
 
         settings = get_schedule_settings()
+        working_days = get_working_days()
 
         if settings is None:
             day_start = DEFAULT_DAY_START
@@ -390,12 +417,37 @@ class ScheduleSettingsPage(QWidget):
         self.lunch_end_input.setTime(
             python_time_to_qtime(lunch_end)
         )
+        for day, button in self.day_buttons.items():
+            button.setChecked(day in working_days)
 
         self.loading_values = False
+        self._apply_permissions()
+        self.update_preview()
+
+    def _day_toggled(self, button, checked):
+        button.setIcon(outline_icon('check') if checked else QIcon())
+        self.handle_input_change()
+
+    def _can_edit(self):
+        account = get_active_account()
+        return bool(account and account.is_active and account.role == ROLE_ADMIN)
+
+    def _apply_permissions(self):
+        allowed = self._can_edit()
+        controls = [*self.day_buttons.values(), self.day_start_input, self.day_end_input,
+                    self.class_duration_input, self.short_break_input,
+                    self.lunch_start_input, self.lunch_end_input, self.reset_button]
+        for control in controls:
+            control.setEnabled(allowed)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._apply_permissions()
         self.update_preview()
 
     def get_input_values(self):
         return {
+            "working_days": [day for day, button in self.day_buttons.items() if button.isChecked()],
             "day_start": qtime_to_python(
                 self.day_start_input.time()
             ),
@@ -431,6 +483,16 @@ class ScheduleSettingsPage(QWidget):
 
     def update_preview(self):
         values = self.get_input_values()
+        working_days = values.pop("working_days")
+        count = len(working_days)
+        self.working_days_summary.setText(f"{count} working {'day' if count == 1 else 'days'} selected")
+        day_error = ""
+        try:
+            validate_working_day_change(working_days)
+        except (ValueError, SQLAlchemyError) as error:
+            day_error = str(error)
+        self.working_days_error.setText(day_error)
+        self.working_days_error.setVisible(bool(day_error))
 
         try:
             slots = generate_slots(**values)
@@ -458,7 +520,7 @@ class ScheduleSettingsPage(QWidget):
             return
 
         self.validation_label.hide()
-        self.save_button.setEnabled(True)
+        self.save_button.setEnabled(not day_error and self._can_edit())
 
         lunch_start = values["lunch_start"]
         lunch_end = values["lunch_end"]
@@ -541,7 +603,7 @@ class ScheduleSettingsPage(QWidget):
         try:
             save_schedule_settings(**values)
 
-        except ValueError as error:
+        except (ValueError, AuthError, SQLAlchemyError) as error:
             self.validation_label.setText(
                 str(error)
             )
@@ -559,6 +621,7 @@ class ScheduleSettingsPage(QWidget):
         )
 
         self.update_preview()
+        self.settings_saved.emit()
 
 
 def create_schedule_settings_page() -> QWidget:

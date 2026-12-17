@@ -161,13 +161,17 @@ class TestExpandableDesign(IsolatedDBTestCase):
         self.settle()
         self.assertTrue(h.batch_rows[batch.id].body.isVisible())
         self.assertTrue(any(w.accessibleName()=='Add Semester' for w in h.batch_rows[batch.id].body.findChildren(QPushButton)))
-        h.tabs.setCurrentIndex(3)
+        h.detailed_button.click()
+        self.assertEqual(h.tabs.currentIndex(),3)
+        self.assertTrue(h.detailed_button.isChecked())
         self.assertIs(h.stack.currentWidget(),p.table.parentWidget())
         self.assertEqual(p.table.columnCount(),8)
         p.table.selectRow(0)
         selected = p.table.item(0,0).data(Qt.ItemDataRole.UserRole)
         p.load_all_data()
         self.assertEqual(p.table.item(p.table.currentRow(),0).data(Qt.ItemDataRole.UserRole),selected)
+        h.tabs.setCurrentIndex(0)
+        self.assertFalse(h.detailed_button.isChecked())
 
     def test_empty_academic_structure_has_accessible_add_action(self):
         room_service.delete_room(self.room)
@@ -178,8 +182,10 @@ class TestExpandableDesign(IsolatedDBTestCase):
             batch_service.delete_batch(key)
         for key in (self.department,self.other_department):
             department_service.delete_department(key)
-        self.setup.load_all_data()
-        self.settle()
+        with patch('sys.excepthook') as qt_error:
+            self.setup.load_all_data()
+            self.settle()
+            qt_error.assert_not_called()
         self.assertTrue(self.hierarchy.empty.isVisible())
         self.assertTrue(self.hierarchy.empty_add.isVisible())
         self.hierarchy.empty_add.click()
