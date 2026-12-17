@@ -19,11 +19,11 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QProgressBar,
-    QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
+from ui_components import AppButton as QPushButton, outline_icon
 from sqlalchemy.exc import SQLAlchemyError
 
 from responsive_ui import (
@@ -100,12 +100,8 @@ ROOM_HIGHLIGHT_STYLE = """
 
 
 def _apply_glow(widget: QWidget, color: QColor, blur: int = 18) -> None:
-    """Attach a soft outer glow effect to a widget."""
-    effect = QGraphicsDropShadowEffect(widget)
-    effect.setBlurRadius(blur)
-    effect.setOffset(0, 0)
-    effect.setColor(color)
-    widget.setGraphicsEffect(effect)
+    # Flat surfaces retain the live status animation without decorative shadows.
+    return
 
 
 def _format_room_label(room) -> str:
@@ -159,7 +155,7 @@ class OverviewPage(QWidget):
         self._pulse_anim: QPropertyAnimation | None = None
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 20, 20, 20)
+        root.setContentsMargins(24, 24, 24, 24)
         root.setSpacing(0)
 
         self.stack = ContentStack()
@@ -219,7 +215,7 @@ class OverviewPage(QWidget):
 
         badge_col = QVBoxLayout()
         badge_col.setSpacing(6)
-        badge = QLabel("✨  University Routine & Schedule Manager")
+        badge = QLabel('University Routine & Schedule Manager')
         badge.setMinimumHeight(28)
         badge.setStyleSheet("""
             QLabel {
@@ -314,7 +310,7 @@ class OverviewPage(QWidget):
 
         lp_text_col = QVBoxLayout()
         lp_text_col.setSpacing(4)
-        lp_heading = QLabel("🔐  Sign in to access your Teacher Dashboard")
+        lp_heading = QLabel('Sign in to access your Teacher Dashboard')
         lp_heading.setStyleSheet(
             "color: #f1f5f9; font-size: 15px; font-weight: bold;"
             " background: transparent; border: none;"
@@ -424,7 +420,8 @@ class OverviewPage(QWidget):
             c_layout.setSpacing(4)
 
             top = QHBoxLayout()
-            ic = QLabel(icon)
+            ic = QLabel()
+            ic.setPixmap(outline_icon({"departments":"department","teachers":"users","courses":"course","routines":"calendar"}[key]).pixmap(20,20))
             ic.setStyleSheet("font-size: 20px; background: transparent; border: none;")
             top.addWidget(ic)
             top.addStretch()
@@ -590,7 +587,7 @@ class OverviewPage(QWidget):
         tl_outer.setSpacing(10)
 
         tl_header = ResponsiveRow()
-        tl_title = QLabel("🕒  Today's Timeline")
+        tl_title = QLabel("Today's Timeline")
         tl_title.setStyleSheet(
             "color: #f1f5f9; font-size: 14px; font-weight: bold;"
             " background: transparent; border: none;"
@@ -637,7 +634,7 @@ class OverviewPage(QWidget):
         ch_layout.setContentsMargins(16, 16, 16, 12)
         ch_layout.setSpacing(4)
 
-        ch_title = QLabel("📊  Weekly Classes by Department")
+        ch_title = QLabel('Weekly Classes by Department')
         ch_title.setStyleSheet(
             "color: #f1f5f9; font-size: 15px; font-weight: bold;"
             " background: transparent; border: none;"
@@ -701,7 +698,7 @@ class OverviewPage(QWidget):
 
         t_header = ResponsiveRow()
         t_header.setSpacing(8)
-        t_title = QLabel("📅  Today's Classes")
+        t_title = QLabel("Today's Classes")
         t_title.setStyleSheet(
             "color: #f1f5f9; font-size: 15px; font-weight: bold;"
             " background: transparent; border: none;"
@@ -752,7 +749,7 @@ class OverviewPage(QWidget):
         a_layout.setSpacing(12)
 
         a_header = ResponsiveRow()
-        a_title = QLabel("⚡  Quick Actions")
+        a_title = QLabel('Quick Actions')
         a_title.setStyleSheet(
             "color: #f1f5f9; font-size: 15px; font-weight: bold;"
             " background: transparent; border: none;"
@@ -786,7 +783,6 @@ class OverviewPage(QWidget):
                 QPushButton {{
                     background-color: #0f172a;
                     border: 1px solid #273549;
-                    border-top: 3px solid {accent};
                     border-radius: 12px;
                     text-align: left;
                 }}
@@ -804,12 +800,13 @@ class OverviewPage(QWidget):
             t_inner.setSpacing(6)
 
             top_r = QHBoxLayout()
-            ic_pill = QLabel(icon)
+            ic_pill = QLabel()
+            ic_pill.setPixmap(outline_icon({1:"database",2:"calendar",3:"file",4:"user"}[page_idx]).pixmap(20,20))
             ic_pill.setFixedSize(32, 32)
             ic_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
             ic_pill.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             ic_pill.setStyleSheet(
-                f"background-color: {icon_bg}; border: 1px solid {accent};"
+                f"background-color: transparent; border: none;"
                 " border-radius: 8px; font-size: 15px;"
             )
             top_r.addWidget(ic_pill)
@@ -1139,21 +1136,21 @@ class OverviewPage(QWidget):
 
             now_time = datetime.now().time()
             if entry.start_time <= now_time < entry.end_time:
-                live_pill = QLabel("● LIVE")
+                live_pill = QLabel('LIVE')
                 live_pill.setStyleSheet(
                     "background-color: #064e3b; color: #34d399;"
                     " border: 1px solid #10b981; border-radius: 6px;"
                     " padding: 1px 7px; font-size: 10px; font-weight: bold;"
                 )
             elif now_time >= entry.end_time:
-                live_pill = QLabel("✓ Done")
+                live_pill = QLabel('Done')
                 live_pill.setStyleSheet(
                     "background-color: #1e293b; color: #64748b;"
                     " border: 1px solid #334155; border-radius: 6px;"
                     " padding: 1px 7px; font-size: 10px; font-weight: bold;"
                 )
             else:
-                live_pill = QLabel("⏳ Upcoming")
+                live_pill = QLabel('Upcoming')
                 live_pill.setStyleSheet(
                     "background-color: #1e1b4b; color: #a5b4fc;"
                     " border: 1px solid #4f46e5; border-radius: 6px;"
@@ -1348,7 +1345,7 @@ class OverviewPage(QWidget):
                 """)
                 if is_live:
                     _apply_glow(block, QColor(16, 185, 129, 80), blur=12)
-                    free_lbl = QLabel("● NOW\nFree")
+                    free_lbl = QLabel('NOW\nFree')
                     free_lbl.setStyleSheet(
                         "color: #34d399; font-size: 11px; font-weight: bold;"
                         " background: transparent; border: none;"
@@ -1425,7 +1422,7 @@ class OverviewPage(QWidget):
     def _tick_next_class_timer(self) -> None:
         """Update the live clock, Next Class real-time countdown, and progress bar."""
         now = datetime.now()
-        self.live_clock_lbl.setText(f"🕒 {now.strftime('%a %d %b · %I:%M:%S %p')}")
+        self.live_clock_lbl.setText(f"{now.strftime('%a %d %b · %I:%M:%S %p')}")
 
         # Auto-refresh timeline & today's classes whenever the active slot changes
         now_t = now.time()

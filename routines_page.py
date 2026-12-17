@@ -8,12 +8,12 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
-    QPushButton,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
+from ui_components import AppButton as QPushButton
 from sqlalchemy.exc import SQLAlchemyError
 
 from responsive_ui import (
@@ -71,8 +71,8 @@ class RoutinesPage(QWidget):
         body = QWidget()
         outer.addWidget(scroll_page(body))
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(15)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setSpacing(20)
         self.title_label = QLabel("Saved Routines")
         self.title_label.setStyleSheet(TITLE_STYLE)
         layout.addWidget(self.title_label)

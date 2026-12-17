@@ -9,8 +9,8 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QTimeEdit,
     QSpinBox,
-    QPushButton,
 )
+from ui_components import AppButton as QPushButton
 
 from responsive_ui import MEDIUM, ResponsiveRow, CardLayout, prepare_page
 
@@ -30,6 +30,7 @@ from styles import (
     CARD_STYLE,
     PRIMARY_BUTTON_STYLE,
     TITLE_STYLE,
+    SECTION_TITLE_STYLE,
 )
 
 
@@ -134,12 +135,12 @@ class ScheduleSettingsPage(QWidget):
         self.loading_values = False
 
         page_layout = QVBoxLayout(self)
-        page_layout.setContentsMargins(30, 30, 30, 30)
-        page_layout.setSpacing(15)
+        page_layout.setContentsMargins(0, 20, 0, 0)
+        page_layout.setSpacing(20)
 
         title = QLabel("Schedule Settings")
         title.setWordWrap(True)
-        title.setStyleSheet(TITLE_STYLE)
+        title.setStyleSheet(SECTION_TITLE_STYLE)
         page_layout.addWidget(title)
 
         subtitle = QLabel(
@@ -166,93 +167,73 @@ class ScheduleSettingsPage(QWidget):
         prepare_page(self)
 
     def create_settings_card(self) -> QGroupBox:
-        settings_card = QGroupBox(
-            "Daily Schedule Settings"
-        )
+        from routine_entry_service import WORKING_DAYS
+        from styles import DESCRIPTION_STYLE, SECTION_TITLE_STYLE
+        from ui_components import action_button, badge
+        settings_card = QGroupBox("Schedule rules")
         settings_card.setStyleSheet(CARD_STYLE)
-
-        form = QFormLayout(settings_card)
-        form.setSpacing(14)
-
+        layout = QVBoxLayout(settings_card)
+        layout.setContentsMargins(18,24,18,18)
+        layout.setSpacing(16)
+        days_title = QLabel("Working days")
+        days_title.setStyleSheet(SECTION_TITLE_STYLE)
+        layout.addWidget(days_title)
+        days = CardLayout(card_width=76,max_columns=5)
+        for day in WORKING_DAYS:
+            days.addWidget(badge(day[:3]))
+        layout.addLayout(days)
+        note = QLabel("Working days follow the existing scheduling rules.")
+        note.setWordWrap(True)
+        note.setStyleSheet(DESCRIPTION_STYLE)
+        layout.addWidget(note)
+        timing_title = QLabel("Class-slot timing")
+        timing_title.setStyleSheet(SECTION_TITLE_STYLE)
+        layout.addWidget(timing_title)
+        timing = QFormLayout()
+        timing.setSpacing(12)
         self.day_start_input = QTimeEdit()
-        self.day_start_input.setDisplayFormat(
-            "h:mm AP"
-        )
-        form.addRow(
-            "Day Starts:",
-            self.day_start_input,
-        )
-
+        self.day_start_input.setDisplayFormat("h:mm AP")
+        timing.addRow("Day starts",self.day_start_input)
         self.day_end_input = QTimeEdit()
-        self.day_end_input.setDisplayFormat(
-            "h:mm AP"
-        )
-        form.addRow(
-            "Latest Class End:",
-            self.day_end_input,
-        )
-
+        self.day_end_input.setDisplayFormat("h:mm AP")
+        timing.addRow("Latest class end",self.day_end_input)
         self.class_duration_input = QSpinBox()
-        self.class_duration_input.setRange(10, 240)
-        self.class_duration_input.setSuffix(
-            " minutes"
-        )
-        form.addRow(
-            "Class Duration:",
-            self.class_duration_input,
-        )
-
+        self.class_duration_input.setRange(10,240)
+        self.class_duration_input.setSuffix(" minutes")
+        timing.addRow("Class duration",self.class_duration_input)
+        layout.addLayout(timing)
+        breaks_title = QLabel("Lunch & breaks")
+        breaks_title.setStyleSheet(SECTION_TITLE_STYLE)
+        layout.addWidget(breaks_title)
+        breaks = QFormLayout()
+        breaks.setSpacing(12)
         self.short_break_input = QSpinBox()
-        self.short_break_input.setRange(0, 120)
-        self.short_break_input.setSuffix(
-            " minutes"
-        )
-        form.addRow(
-            "Short Break:",
-            self.short_break_input,
-        )
-
+        self.short_break_input.setRange(0,120)
+        self.short_break_input.setSuffix(" minutes")
+        breaks.addRow("Short break",self.short_break_input)
         self.lunch_start_input = QTimeEdit()
-        self.lunch_start_input.setDisplayFormat(
-            "h:mm AP"
-        )
-        form.addRow(
-            "Lunch Starts:",
-            self.lunch_start_input,
-        )
-
+        self.lunch_start_input.setDisplayFormat("h:mm AP")
+        breaks.addRow("Lunch starts",self.lunch_start_input)
         self.lunch_end_input = QTimeEdit()
-        self.lunch_end_input.setDisplayFormat(
-            "h:mm AP"
-        )
-        form.addRow(
-            "Lunch Ends:",
-            self.lunch_end_input,
-        )
-
+        self.lunch_end_input.setDisplayFormat("h:mm AP")
+        breaks.addRow("Lunch ends",self.lunch_end_input)
+        layout.addLayout(breaks)
         self.validation_label = QLabel()
         self.validation_label.setWordWrap(True)
-        self.validation_label.setStyleSheet(
-            ERROR_STYLE
-        )
+        self.validation_label.setStyleSheet(ERROR_STYLE)
         self.validation_label.hide()
-        form.addRow("", self.validation_label)
-
-        self.save_button = QPushButton(
-            "Save Schedule Settings"
-        )
-        self.save_button.setStyleSheet(
-            PRIMARY_BUTTON_STYLE
-        )
-        self.save_button.clicked.connect(
-            self.save_settings
-        )
-        form.addRow("", self.save_button)
-
+        layout.addWidget(self.validation_label)
+        actions = ResponsiveRow(breakpoint=0)
+        self.reset_button = action_button("Reset")
+        self.reset_button.clicked.connect(self.load_saved_settings)
+        self.save_button = action_button("Save settings",'save',primary=True)
+        self.save_button.clicked.connect(self.save_settings)
+        actions.addWidget(self.reset_button)
+        actions.addWidget(self.save_button)
+        layout.addLayout(actions)
         self.save_status_label = QLabel()
         self.save_status_label.setWordWrap(True)
-        form.addRow("", self.save_status_label)
-
+        layout.addWidget(self.save_status_label)
         return settings_card
 
     def create_preview_card(self) -> QGroupBox:

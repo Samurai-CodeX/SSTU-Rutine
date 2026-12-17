@@ -1,3 +1,4 @@
+from directory_ui import DirectoryController
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
@@ -9,13 +10,13 @@ from PySide6.QtWidgets import (
     QComboBox,
     QLineEdit,
     QDoubleSpinBox,
-    QPushButton,
     QMessageBox,
     QTableWidget,
     QTableWidgetItem,
     QHeaderView,
     QAbstractItemView,
 )
+from ui_components import AppButton as QPushButton
 
 from course_service import (
     create_course,
@@ -46,8 +47,8 @@ class CourseDataPage(QWidget):
         self.course_records = {}
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(30, 30, 30, 30)
-        layout.setSpacing(15)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setSpacing(20)
 
         title = QLabel("Courses")
         title.setWordWrap(True)
@@ -229,6 +230,9 @@ class CourseDataPage(QWidget):
 
         self.load_departments()
         self.load_courses()
+        DirectoryController(self, kind='Course', table=self.course_table, form=course_group,
+                            reset=self.reset_form, edit=self.edit_selected_course, delete=self.delete_selected_course,
+                            name_column=3, category_column=8, description='Course titles, credits and teaching categories in one directory.')
         prepare_page(self)
 
     def showEvent(self, event):
@@ -279,6 +283,8 @@ class CourseDataPage(QWidget):
             )
 
     def load_courses(self):
+        if hasattr(self, "directory"):
+            self.directory.capture_state()
         courses = get_courses()
 
         self.course_records.clear()
@@ -329,6 +335,8 @@ class CourseDataPage(QWidget):
         )
         for row in range(self.course_table.rowCount()):
             self.course_table.setRowHeight(row, 44)
+        if hasattr(self, "directory"):
+            self.directory.refresh()
 
     def get_selected_course(self):
         selected_rows = (
@@ -552,6 +560,8 @@ class CourseDataPage(QWidget):
         self.course_table.clearSelection()
         self.save_button.setText("Save Course")
         self.full_code_input.setFocus()
+        if hasattr(self, "directory"):
+            self.directory.finish_save()
 
 
 def create_course_data_page() -> QWidget:

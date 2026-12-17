@@ -15,10 +15,10 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMessageBox,
-    QPushButton,
     QVBoxLayout,
     QWidget,
 )
+from ui_components import AppButton as QPushButton
 
 from responsive_ui import (
     ContentStack,
@@ -32,7 +32,7 @@ from responsive_ui import (
 from config import APP_NAME, AUTO_LOGIN_DEMO, get_data_dir, get_logo_path
 from profile_photo_widgets import CircularAvatar, account_initials
 from dependency_probe import run_all_probes
-from styles import APP_STYLE, SIDEBAR_STYLE
+from styles import APP_STYLE, SIDEBAR_STYLE, SECONDARY, MUTED
 from database import init_db
 from overview_page import create_overview_page
 from academic_data_page import create_academic_data_page
@@ -185,7 +185,7 @@ class MainWindow(QWidget):
         self._sidebar_name = QLabel(APP_NAME)
         self._sidebar_name.setWordWrap(True)
         self._sidebar_name.setStyleSheet(
-            "color: #e0e7ff; font-size: 15px; font-weight: bold;"
+            "color: #F1F5F9; font-size: 18px; font-weight: 600;"
             " background: transparent; padding: 4px 0 0 0;"
         )
         layout.addWidget(self._sidebar_name)
@@ -280,7 +280,7 @@ class MainWindow(QWidget):
 
     def _expanded_sidebar_width(self):
         metrics = QFontMetrics(QApplication.font())
-        return max(204, max(metrics.horizontalAdvance(f"{icon}  {text}")
+        return max(220, max(metrics.horizontalAdvance(f"{icon}  {text}")
                             for _, icon, text in self._nav_items_meta) + 56)
 
     def _sync_sidebar_width(self):
@@ -402,7 +402,7 @@ class MainWindow(QWidget):
             self.sidebar_avatar.setToolTip(f"{teacher.name} ({teacher.teacher_code}) — {teacher.role}")
         if teacher is None:
             self.auth_status_label.setText(
-                "👤" if self._sidebar_collapsed else "👤  Not signed in"
+                "—" if self._sidebar_collapsed else "Not signed in"
             )
             self.auth_status_label.setToolTip("Not signed in")
             self.auth_status_label.setAlignment(
@@ -411,16 +411,14 @@ class MainWindow(QWidget):
                 else Qt.AlignmentFlag.AlignLeft
             )
             self.auth_status_label.setStyleSheet(
-                "color: #64748b; font-size: 11px; background-color: #0f172a;"
-                " border: 1px solid #1e293b; border-radius: 6px; padding: 6px 10px;"
+                f"color: {MUTED}; font-size: 12px; background: transparent;"
+                " border: none; padding: 6px 0;"
             )
         else:
-            is_admin = teacher.role == ROLE_ADMIN
-            badge_icon = "🛡️" if is_admin else "🟢"
             self.auth_status_label.setText(
-                badge_icon
+                teacher.teacher_code
                 if self._sidebar_collapsed
-                else f"{badge_icon}  {teacher.teacher_code} · {teacher.role}"
+                else f"{teacher.teacher_code} · {teacher.role}"
             )
             self.auth_status_label.setToolTip(
                 f"{teacher.name} ({teacher.teacher_code}) — {teacher.role}"
@@ -431,9 +429,8 @@ class MainWindow(QWidget):
                 else Qt.AlignmentFlag.AlignLeft
             )
             self.auth_status_label.setStyleSheet(
-                "color: #6ee7b7; font-size: 11px; font-weight: bold;"
-                " background-color: #0b3227; border: 1px solid #065f46;"
-                " border-radius: 6px; padding: 6px 10px;"
+                f"color: {SECONDARY}; font-size: 12px; font-weight: 600;"
+                " background: transparent; border: none; padding: 6px 0;"
             )
 
         for btn, _icon, _text in self._nav_items_meta:

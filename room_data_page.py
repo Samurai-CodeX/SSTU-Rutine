@@ -1,3 +1,4 @@
+from directory_ui import DirectoryController
 from PySide6.QtWidgets import (
     QWidget,
     QLabel,
@@ -6,13 +7,13 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QComboBox,
     QLineEdit,
-    QPushButton,
     QMessageBox,
     QTableWidget,
     QTableWidgetItem,
     QHeaderView,
     QAbstractItemView,
 )
+from ui_components import AppButton as QPushButton
 
 from department_service import get_departments
 from room_service import (
@@ -42,8 +43,8 @@ class RoomDataPage(QWidget):
         self.room_records = {}
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(30, 30, 30, 30)
-        layout.setSpacing(15)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setSpacing(20)
 
         title = QLabel("Rooms")
         title.setWordWrap(True)
@@ -174,6 +175,9 @@ class RoomDataPage(QWidget):
 
         self.load_departments()
         self.load_rooms()
+        DirectoryController(self, kind='Room', table=self.room_table, form=room_group,
+                            reset=self.reset_form, edit=self.edit_selected_room, delete=self.delete_selected_room,
+                            name_column=3, category_column=4, description='Manage departmental and shared classrooms, buildings and room types.')
         prepare_page(self)
 
     def showEvent(self, event):
@@ -217,6 +221,8 @@ class RoomDataPage(QWidget):
             )
 
     def load_rooms(self):
+        if hasattr(self, "directory"):
+            self.directory.capture_state()
         rooms = get_rooms()
 
         self.room_records.clear()
@@ -247,6 +253,8 @@ class RoomDataPage(QWidget):
                     column,
                     QTableWidgetItem(value),
                 )
+        if hasattr(self, "directory"):
+            self.directory.refresh()
 
     def get_selected_room(self):
         rows = (
@@ -412,6 +420,8 @@ class RoomDataPage(QWidget):
         self.room_table.clearSelection()
         self.save_button.setText("Save Room")
         self.building_name_input.setFocus()
+        if hasattr(self, "directory"):
+            self.directory.finish_save()
 
 
 def create_room_data_page() -> QWidget:

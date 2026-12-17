@@ -1,0 +1,464 @@
+"""Department/batch hierarchy and contextual editors over the existing setup page."""
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QCursor
+from PySide6.QtWidgets import (
+    QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QSizePolicy, QTabBar, QVBoxLayout, QWidget,
+)
+
+from responsive_ui import CardLayout, ContentStack, ResponsiveRow, WrappingLabel, prepare_page
+from styles import (
+    ACCENT, BG_CARD, BG_INSET, BORDER, DESCRIPTION_STYLE, SECTION_TITLE_STYLE,
+    TAB_STYLE, TEXT,
+)
+from ui_components import action_button, badge, icon_button, outline_icon
+
+
+class RowHeader(QFrame):
+    def __init__(self, toggle, parent=None):
+        super().__init__(parent)
+        self.toggle = toggle
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.toggle()
+            event.accept()
+        else:
+            super().mouseReleaseEvent(event)
+
+
+class ExpandableRow(QFrame):
+    def __init__(self, title, *, expanded=False, nested=False):
+        super().__init__()
+        self.expanded = expanded
+        self.forced = False
+        self.setObjectName('structureRow')
+        self.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Preferred)
+        self.setStyleSheet(f'QFrame#structureRow {{ background: {BG_INSET if nested else BG_CARD}; border: 1px solid {BORDER}; border-radius: 12px; }} QFrame#structureRow[editing="true"] {{ border-color: {ACCENT}; }}')
+        self.outer = QVBoxLayout(self)
+        self.outer.setContentsMargins(12 if nested else 16,12,12 if nested else 16,12)
+        self.outer.setSpacing(10)
+        self.header = RowHeader(self.toggle, self)
+        self.header_layout = ResponsiveRow(self.header, breakpoint=600)
+        self.header_layout.setSpacing(12)
+        self.identity = QHBoxLayout()
+        self.identity.setContentsMargins(0,0,0,0)
+        self.identity.setSpacing(12)
+        self.chevron = icon_button('chevron-right',f'Expand {title}',self.toggle)
+        self.identity.addWidget(self.chevron)
+        self.heading = WrappingLabel(title)
+        self.heading.setStyleSheet(f'font-size: 16px; font-weight: 600; color: {TEXT}; background: transparent;')
+        self.header_layout.addLayout(self.identity,1)
+        self.outer.addWidget(self.header)
+        self.editor_slot = QVBoxLayout()
+        self.editor_slot.setContentsMargins(0,0,0,0)
+        self.outer.addLayout(self.editor_slot)
+        self.body = QWidget()
+        self.body.setStyleSheet('background: transparent;')
+        self.body_layout = QVBoxLayout(self.body)
+        self.body_layout.setContentsMargins(10 if nested else 8,0,0,0)
+        self.body_layout.setSpacing(10)
+        self.outer.addWidget(self.body)
+        self.set_expanded(expanded)
+
+    def toggle(self, *_):
+        if not self.forced:
+            self.set_expanded(not self.expanded)
+
+    def set_expanded(self, expanded):
+        self.expanded = expanded
+        self._update_expansion()
+
+    def force_expanded(self, forced):
+        self.forced = forced
+        self._update_expansion()
+
+    def _update_expansion(self):
+        shown = self.expanded or self.forced
+        self.body.setVisible(shown)
+        self.chevron.setIcon(outline_icon('chevron-down' if shown else 'chevron-right'))
+        self.chevron.setToolTip('Collapse row' if shown else 'Expand row')
+        self.chevron.setEnabled(not self.forced)
+
+
+class AcademicHierarchy(QWidget):
+    def __init__(self, page, editor_card, detailed_table):
+        super().__init__(page)
+        self.page, self.editor_card = page, editor_card
+        self.department_rows, self.batch_rows = {}, {}
+        self.active_editor = None
+        self._opening = False
+        self.selected_key = None
+        root = page.layout()
+        while root.count():
+            item = root.takeAt(0)
+            if item.widget():
+                item.widget().hide()
+        root.setContentsMargins(0,16,0,0)
+        root.setSpacing(20)
+        root.addWidget(self)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0,0,0,0)
+        layout.setSpacing(20)
+        self.tabs = QTabBar()
+        self.tabs.setStyleSheet(TAB_STYLE)
+        self.tabs.setExpanding(False)
+        self.tabs.setUsesScrollButtons(True)
+        for text,icon in [('Departments','department'),('Batches','users'),('Semesters','calendar'),('Detailed table','file')]:
+            self.tabs.addTab(outline_icon(icon),text)
+        layout.addWidget(self.tabs)
+        toolbar = ResponsiveRow()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText('Search department, batch or semester…')
+        self.search.setAccessibleName('Search academic structure')
+        self.search.addAction(outline_icon('search'),QLineEdit.ActionPosition.LeadingPosition)
+        page.filter_dept_combo.setAccessibleName('Filter academic structure by department')
+        self.add_department = action_button('+ Department', primary=True)
+        self.add_department.clicked.connect(lambda:self.open_editor('department'))
+        toolbar.addWidget(self.search,1)
+        toolbar.addWidget(page.filter_dept_combo)
+        toolbar.addWidget(self.add_department)
+        layout.addLayout(toolbar)
+        section = QHBoxLayout()
+        section_icon = QLabel()
+        section_icon.setPixmap(outline_icon('department').pixmap(24,24))
+        section.addWidget(section_icon)
+        self.section_title = QLabel('Departments & batches')
+        self.section_title.setStyleSheet(SECTION_TITLE_STYLE)
+        section.addWidget(self.section_title)
+        section.addStretch()
+        separator = QFrame()
+        separator.setFrameShape(QFrame.Shape.HLine)
+        separator.setStyleSheet(f'background: {BORDER}; border: none;')
+        separator.setFixedHeight(1)
+        section.addWidget(separator,1)
+        layout.addLayout(section)
+        self.editor_home = QVBoxLayout()
+        self.editor_home.setContentsMargins(0,0,0,0)
+        layout.addLayout(self.editor_home)
+        self.editor_home.addWidget(editor_card)
+        editor_card.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Preferred)
+        page.form_stack.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Preferred)
+        # Keep the old forms, fields and save handlers; discard only their redundant mode chrome.
+        top = editor_card.layout().itemAt(0).layout()
+        for index in range(top.count()):
+            widget = top.itemAt(index).widget()
+            if widget:
+                widget.hide()
+        editor_card.layout().removeItem(top)
+        top.setParent(None)
+        self._old_mode_layout = top
+        divider = editor_card.layout().itemAt(0).widget()
+        divider.hide()
+        editor_card.layout().removeWidget(divider)
+        self.editor_title = WrappingLabel('Add department')
+        self.editor_title.setStyleSheet(SECTION_TITLE_STYLE)
+        editor_card.layout().insertWidget(0,self.editor_title)
+        self.editor_notice = QLabel()
+        self.editor_notice.setWordWrap(True)
+        self.editor_notice.setStyleSheet(DESCRIPTION_STYLE)
+        self.editor_notice.hide()
+        editor_card.layout().addWidget(self.editor_notice)
+        # A compact contextual semester editor: year, term, preview, then footer.
+        semester_form = page.form_stack.widget(0).layout()
+        field_row = semester_form.itemAt(0).layout()
+        field_row.card_width = 160
+        preview_pair = QVBoxLayout()
+        preview_label = QLabel('Preview')
+        preview_label.setStyleSheet(DESCRIPTION_STYLE)
+        preview_pair.addWidget(preview_label)
+        preview_pair.addWidget(page.sem_preview_label)
+        field_row.addLayout(preview_pair)
+        old_actions = semester_form.itemAt(1).layout()
+        for i in range(old_actions.count()):
+            widget = old_actions.itemAt(i).widget()
+            if isinstance(widget,QLabel):
+                widget.hide()
+        semester_form.removeItem(old_actions)
+        footer = QHBoxLayout()
+        footer.addStretch()
+        footer.addWidget(page.cancel_sem_btn)
+        footer.addWidget(page.save_sem_btn)
+        semester_form.removeItem(field_row)
+        field_row.setParent(None)
+        compact_row = ResponsiveRow(breakpoint=840)
+        compact_row.addLayout(field_row, 1)
+        compact_row.addLayout(footer)
+        semester_form.addLayout(compact_row)
+        editor_card.hide()
+        self.stack = ContentStack()
+        self.list_content = QWidget()
+        self.list_content.setStyleSheet('background: transparent;')
+        self.list_layout = QVBoxLayout(self.list_content)
+        self.list_layout.setContentsMargins(0,0,0,0)
+        self.list_layout.setSpacing(12)
+        self.stack.addWidget(self.list_content)
+        self.stack.addWidget(detailed_table)
+        layout.addWidget(self.stack,1)
+        self.empty = QFrame()
+        empty_layout = QVBoxLayout(self.empty)
+        empty_layout.setContentsMargins(20,24,20,24)
+        self.empty_text = WrappingLabel('No departments yet. Add a department to start your academic structure.')
+        self.empty_text.setStyleSheet(DESCRIPTION_STYLE)
+        empty_layout.addWidget(self.empty_text)
+        self.empty_add = action_button('+ Department',primary=True)
+        self.empty_add.clicked.connect(lambda:self.open_editor('department'))
+        empty_layout.addWidget(self.empty_add,0,Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(self.empty)
+        layout.addWidget(page.stats_badge)
+        page.stats_badge.setStyleSheet(DESCRIPTION_STYLE)
+        for label in detailed_table.findChildren(QLabel):
+            if label.text() == 'Dept:':
+                label.hide()
+        self.search.textChanged.connect(self.apply_filter)
+        page.filter_dept_combo.currentIndexChanged.connect(self.apply_filter)
+        self.tabs.currentChanged.connect(self.set_view)
+        for button in (page.cancel_sem_btn,page.cancel_batch_btn,page.cancel_dept_btn):
+            button.clicked.connect(self.close_editor)
+        page.hierarchy = self
+        self.set_view(0)
+
+    def set_view(self, index):
+        self.stack.setCurrentIndex(1 if index == 3 else 0)
+        self.section_title.setText(['Departments & batches','Batches','Semesters','Detailed academic data'][index])
+        self.apply_filter()
+
+    def _remember_state(self):
+        return ({key:row.expanded for key,row in self.department_rows.items()},
+                {key:row.expanded for key,row in self.batch_rows.items()})
+
+    def refresh(self):
+        department_state,batch_state = self._remember_state()
+        active = self.active_editor
+        if active:
+            self.editor_home.addWidget(self.editor_card)
+            self.editor_card.hide()
+        while self.list_layout.count():
+            widget = self.list_layout.takeAt(0).widget()
+            if widget:
+                widget.hide()
+                widget.deleteLater()
+        self.department_rows, self.batch_rows = {}, {}
+        departments = self.page.department_records
+        batches = self.page.batch_records
+        semesters = self.page.semester_records
+        for dept in departments.values():
+            row = ExpandableRow(dept.name,expanded=department_state.get(dept.id,False))
+            icon = QLabel()
+            icon.setPixmap(outline_icon('department').pixmap(24,24))
+            row.identity.addWidget(icon)
+            row.identity.addWidget(badge(dept.code))
+            row.identity.addWidget(row.heading,1)
+            group = [batch for batch in batches.values() if batch.department_id==dept.id]
+            department_actions = QHBoxLayout()
+            department_actions.addWidget(badge(f'{len(group)} batch' + ('es' if len(group)!=1 else '')))
+            add = action_button('+ Batch',primary=True)
+            add.clicked.connect(lambda _=False,key=dept.id:self.open_editor('batch',parent_id=key))
+            department_actions.addWidget(add)
+            department_actions.addWidget(icon_button('more','Department actions',lambda _=False,key=dept.id:self.department_menu(key)))
+            row.header_layout.addLayout(department_actions)
+            row.batches = {}
+            self.department_rows[dept.id] = row
+            self.list_layout.addWidget(row)
+            for batch in group:
+                child = ExpandableRow(batch.name,expanded=batch_state.get(batch.id,False),nested=True)
+                batch_icon = QLabel()
+                batch_icon.setPixmap(outline_icon('users').pixmap(20,20))
+                child.identity.addWidget(batch_icon)
+                child.identity.addWidget(child.heading,1)
+                session = batch.session_start_year or batch.admission_year
+                session_label = QLabel(f'Session: {session}–{session+1} · Admission: {batch.admission_year}')
+                session_label.setWordWrap(True)
+                session_label.setStyleSheet(DESCRIPTION_STYLE)
+                metadata = ResponsiveRow(breakpoint=0)
+                metadata.addWidget(session_label,1)
+                terms = [sem for sem in semesters.values() if sem.batch_id==batch.id]
+                chips = CardLayout(card_width=64,max_columns=8)
+                for sem in terms:
+                    chips.addWidget(badge(self.semester_code(sem)))
+                metadata.addLayout(chips)
+                actions = QHBoxLayout()
+                actions.setSpacing(6)
+                actions.addWidget(icon_button('edit','Edit batch',lambda _=False,key=batch.id:self.open_editor('batch',key)))
+                actions.addWidget(icon_button('trash','Delete batch',lambda _=False,key=batch.id:self.page.delete_context('batch',key)))
+                child.header_layout.setStretch(0,0)
+                child.header_layout.addLayout(metadata,1)
+                child.header_layout.addLayout(actions)
+                for sem in terms:
+                    term_row = ResponsiveRow()
+                    label = WrappingLabel(f'{self.semester_code(sem)}  ·  {sem.name}')
+                    label.setStyleSheet(DESCRIPTION_STYLE)
+                    term_row.addWidget(label,1)
+                    term_actions = QHBoxLayout()
+                    term_actions.setSpacing(6)
+                    term_actions.addWidget(icon_button('edit','Edit semester',lambda _=False,key=sem.id:self.open_editor('semester',key)))
+                    term_actions.addWidget(icon_button('trash','Delete semester',lambda _=False,key=sem.id:self.page.delete_context('semester',key)))
+                    term_row.addLayout(term_actions)
+                    child.body_layout.addLayout(term_row)
+                add_sem = action_button('+ Semester','plus')
+                add_sem.clicked.connect(lambda _=False,key=batch.id:self.open_editor('semester',parent_id=key))
+                child.body_layout.addWidget(add_sem,0,Qt.AlignmentFlag.AlignLeft)
+                row.body_layout.addWidget(child)
+                row.batches[batch.id] = child
+                self.batch_rows[batch.id] = child
+            if not group:
+                text = QLabel('No batches in this department. Add a batch to continue.')
+                text.setWordWrap(True)
+                text.setStyleSheet(DESCRIPTION_STYLE)
+                row.body_layout.addWidget(text)
+        if active:
+            self._place_editor(*active)
+        self.list_layout.addStretch()
+        prepare_page(self)
+        self.apply_filter()
+
+    @staticmethod
+    def semester_code(semester):
+        year = semester.year_number or (semester.number+1)//2
+        term = semester.semester_in_year or (semester.number-1)%2+1
+        return f'{year}-{term}'
+
+    def apply_filter(self, *_):
+        query = self.search.text().strip().casefold()
+        department_id = self.page.filter_dept_combo.currentData()
+        mode = self.tabs.currentIndex()
+        visible = 0
+        for key,row in self.department_rows.items():
+            dept = self.page.department_records[key]
+            dept_match = not query or query in f'{dept.code} {dept.name}'.casefold()
+            matches = 0
+            for batch_id,child in row.batches.items():
+                batch = self.page.batch_records[batch_id]
+                terms = [sem for sem in self.page.semester_records.values() if sem.batch_id==batch_id]
+                search_text = f'{batch.name} {batch.admission_year} {batch.session_start_year} ' + ' '.join(f'{self.semester_code(s)} {s.name}' for s in terms)
+                match = dept_match or query in search_text.casefold()
+                child.setVisible(match)
+                child.force_expanded(bool(query and match) or mode==2)
+                matches += int(match)
+            show = (department_id is None or key==department_id) and (dept_match or matches>0)
+            if mode in (1,2) and not matches and query:
+                show = False
+            row.setVisible(show)
+            row.force_expanded(bool(query and matches) or mode in (1,2))
+            visible += int(show)
+        empty = visible==0 and mode!=3
+        self.empty.setVisible(empty)
+        self.empty_add.setVisible(not self.page.department_records)
+        self.empty_text.setText('No departments yet. Add a department to start your academic structure.' if not self.page.department_records else 'No matching academic records. Try another search, department or view.')
+        if mode==3:
+            for table_row in range(self.page.table.rowCount()):
+                text = ' '.join(self.page.table.item(table_row,col).text() for col in range(self.page.table.columnCount()) if self.page.table.item(table_row,col))
+                self.page.table.setRowHidden(table_row,bool(query and query not in text.casefold()))
+
+    def department_menu(self, key):
+        menu = QMenu(self)
+        menu.addAction(outline_icon('edit'),'Edit department',lambda:self.open_editor('department',key))
+        menu.addAction(outline_icon('trash'),'Delete department',lambda:self.page.delete_context('department',key))
+        menu.exec(QCursor.pos())
+        menu.deleteLater()
+
+    def open_editor(self, kind, key=None, parent_id=None):
+        mode = {'semester':0,'batch':1,'department':2}[kind]
+        if self.active_editor is not None:
+            self.editor_notice.setText('Save or cancel the current editor before opening another record.')
+            self.editor_notice.show()
+            return
+        self._opening = True
+        reset = getattr(self.page,f'reset_{kind}_form')
+        reset()
+        self.page._switch_form_mode(mode)
+        if kind=='department':
+            if key is not None:
+                record = self.page.department_records[key]
+                self.page.editing_dept_id = key
+                self.page.dept_name_input.setText(record.name)
+                self.page.dept_code_input.setText(record.code)
+        elif kind=='batch':
+            record = self.page.batch_records.get(key)
+            if record:
+                self.page.editing_batch_id = key
+                parent_id = record.department_id
+                self.page.batch_name_input.setText(record.name)
+                self.page.batch_adm_input.setValue(record.admission_year)
+                self.page.batch_sess_input.setValue(record.session_start_year or record.admission_year)
+            self.page.batch_form_dept_combo.setCurrentIndex(self.page.batch_form_dept_combo.findData(parent_id))
+            self._hide_pair(self.page.batch_form_dept_combo, hidden=key is None)
+        else:
+            record = self.page.semester_records.get(key)
+            if record:
+                self.page.editing_sem_id = key
+                parent_id = record.batch_id
+                self.page.year_combo.setCurrentIndex(self.page.year_combo.findData(record.year_number or (record.number+1)//2))
+                self.page.sem_in_year_combo.setCurrentIndex(self.page.sem_in_year_combo.findData(record.semester_in_year or (record.number-1)%2+1))
+            batch = self.page.batch_records[parent_id]
+            self.page.sem_form_dept_combo.setCurrentIndex(self.page.sem_form_dept_combo.findData(batch.department_id))
+            self.page._refresh_sem_form_batches()
+            self.page.sem_form_batch_combo.setCurrentIndex(self.page.sem_form_batch_combo.findData(parent_id))
+            self._hide_pair(self.page.sem_form_dept_combo)
+            self._hide_pair(self.page.sem_form_batch_combo)
+        self._opening = False
+        self.active_editor = (kind,key,parent_id)
+        self.selected_key = (kind,key)
+        self.editor_title.setText(f'{"Edit" if key is not None else "Add"} {kind}')
+        self.editor_notice.setText('')
+        self.editor_notice.hide()
+        getattr(self.page,{'department':'save_dept_btn','batch':'save_batch_btn','semester':'save_sem_btn'}[kind]).setText('Save')
+        cancel = getattr(self.page,{'department':'cancel_dept_btn','batch':'cancel_batch_btn','semester':'cancel_sem_btn'}[kind])
+        cancel.setText('Cancel')
+        cancel.setVisible(True)
+        self._place_editor(kind,key,parent_id)
+
+    def _hide_pair(self, combo, hidden=True):
+        parent = combo.parentWidget()
+        if parent is None:
+            return
+        # The existing field-pair layouts let us hide context labels without replacing fields.
+        for layout in parent.findChildren(QVBoxLayout):
+            if any(layout.itemAt(i).widget() is combo for i in range(layout.count())):
+                for i in range(layout.count()):
+                    widget = layout.itemAt(i).widget()
+                    if widget:
+                        widget.setVisible(not hidden)
+                break
+
+    def _place_editor(self, kind, key, parent_id):
+        target = None
+        if kind=='semester':
+            target = self.batch_rows.get(parent_id)
+            if target:
+                for row in self.department_rows.values():
+                    if parent_id in row.batches:
+                        row.set_expanded(True)
+                target.set_expanded(True)
+        elif kind=='batch':
+            target = self.batch_rows.get(key) if key is not None else self.department_rows.get(parent_id)
+            if key is None and target:
+                target.set_expanded(True)
+        elif key is not None:
+            target = self.department_rows.get(key)
+        (target.editor_slot if target else self.editor_home).addWidget(self.editor_card)
+        if target:
+            target.setProperty('editing',True)
+            target.style().unpolish(target)
+            target.style().polish(target)
+        self.editor_card.show()
+        self.editor_card.setFocus()
+        ancestor = self.parentWidget()
+        from PySide6.QtWidgets import QScrollArea
+        while ancestor:
+            if isinstance(ancestor,QScrollArea):
+                ancestor.ensureWidgetVisible(self.editor_card,16,16)
+                break
+            ancestor = ancestor.parentWidget()
+
+    def close_editor(self, *_):
+        if self._opening:
+            return
+        self.editor_card.hide()
+        for row in [*self.department_rows.values(),*self.batch_rows.values()]:
+            row.setProperty('editing',False)
+            row.style().unpolish(row)
+            row.style().polish(row)
+        self.editor_home.addWidget(self.editor_card)
+        self.active_editor = None
+        self.editor_notice.setText('')

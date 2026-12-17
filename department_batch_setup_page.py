@@ -1,5 +1,7 @@
 import sys
 from datetime import date
+from sqlalchemy.exc import SQLAlchemyError
+from academic_hierarchy import AcademicHierarchy
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -11,13 +13,13 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
-    QPushButton,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
+from ui_components import AppButton as QPushButton
 
 from responsive_ui import ResponsiveRow, CardLayout, ContentStack, prepare_page
 
@@ -339,6 +341,7 @@ class DepartmentBatchSetupPage(QWidget):
         t_layout.addLayout(btn_bar)
 
         root_layout.addWidget(table_container, 1)
+        AcademicHierarchy(self, card, table_container)
         prepare_page(self)
 
     # ──────────────────────────────────────────────────────────────────────────
@@ -383,7 +386,7 @@ class DepartmentBatchSetupPage(QWidget):
         year_lbl.setStyleSheet("color: #94a3b8; font-size: 11px; font-weight: bold;")
         self.year_combo = QComboBox()
         for y_num, y_txt in YEAR_NAMES.items():
-            self.year_combo.addItem(y_txt, y_num)
+            self.year_combo.addItem(f"{y_txt} Year", y_num)
         self.year_combo.currentIndexChanged.connect(self._update_sem_preview)
         year_box.addWidget(year_lbl)
         year_box.addWidget(self.year_combo)
@@ -396,7 +399,7 @@ class DepartmentBatchSetupPage(QWidget):
         sem_lbl.setStyleSheet("color: #94a3b8; font-size: 11px; font-weight: bold;")
         self.sem_in_year_combo = QComboBox()
         for s_num, s_txt in SEMESTER_NAMES.items():
-            self.sem_in_year_combo.addItem(s_txt, s_num)
+            self.sem_in_year_combo.addItem(f"{s_txt} Semester", s_num)
         self.sem_in_year_combo.currentIndexChanged.connect(self._update_sem_preview)
         sem_box.addWidget(sem_lbl)
         sem_box.addWidget(self.sem_in_year_combo)
@@ -588,6 +591,8 @@ class DepartmentBatchSetupPage(QWidget):
         self.table_view_mode = view_id
         self._update_view_pill_styles(view_id)
         self._populate_table()
+        if hasattr(self, 'hierarchy'):
+            self.hierarchy.apply_filter()
 
     def _update_view_pill_styles(self, active_id: int):
         self.btn_view_combined.setStyleSheet(VIEW_PILL_ACTIVE if active_id == 0 else VIEW_PILL_INACTIVE)
@@ -599,7 +604,8 @@ class DepartmentBatchSetupPage(QWidget):
         s = self.sem_in_year_combo.currentData() or 1
         y_txt = YEAR_NAMES.get(y, f"{y}th Year")
         s_txt = SEMESTER_NAMES.get(s, f"{s}th Semester")
-        self.sem_preview_label.setText(f"{y}-{s}  ·  {y_txt} {s_txt}")
+        self.sem_preview_label.setText(f"{y}-{s}")
+        self.sem_preview_label.setToolTip(f"{y_txt} Year {s_txt} Semester")
 
     def _update_batch_preview(self):
         start = self.batch_sess_input.value()
@@ -664,6 +670,8 @@ class DepartmentBatchSetupPage(QWidget):
             self._guard = False
 
         self._populate_table()
+        if hasattr(self, 'hierarchy'):
+            self.hierarchy.refresh()
 
     def _on_sem_form_dept_changed(self):
         if self._guard:
@@ -700,6 +708,8 @@ class DepartmentBatchSetupPage(QWidget):
             return
         self._refresh_filter_batches()
         self._populate_table()
+        if hasattr(self, 'hierarchy'):
+            self.hierarchy.apply_filter()
 
     def _refresh_filter_batches(self):
         dept_id = self.filter_dept_combo.currentData()
@@ -766,6 +776,11 @@ class DepartmentBatchSetupPage(QWidget):
     # ──────────────────────────────────────────────────────────────────────────
 
     def _populate_table(self):
+        selected = None
+        if self.table.currentRow() >= 0 and self.table.selectionModel().selectedRows():
+            item = self.table.item(self.table.currentRow(), 0)
+            selected = item.data(Qt.ItemDataRole.UserRole) if item else None
+        scroll = self.table.verticalScrollBar().value()
         filter_dept_id = self.filter_dept_combo.currentData()
         filter_batch_id = self.filter_batch_combo.currentData()
 
@@ -930,6 +945,14 @@ class DepartmentBatchSetupPage(QWidget):
                     item.setData(Qt.ItemDataRole.UserRole, r_data)
                     self.table.setItem(r_idx, c_idx, item)
 
+        if selected:
+            for row in range(self.table.rowCount()):
+                data = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+                if data and (data.get('type'), data.get('id')) == (selected.get('type'), selected.get('id')):
+                    self.table.selectRow(row)
+                    break
+        self.table.verticalScrollBar().setValue(scroll)
+
     # ──────────────────────────────────────────────────────────────────────────
     # Edit / Delete Selected
     # ──────────────────────────────────────────────────────────────────────────
@@ -1017,6 +1040,31 @@ class DepartmentBatchSetupPage(QWidget):
             self.save_dept_btn.setText("Update Department")
             self.cancel_dept_btn.setVisible(True)
             self.dept_name_input.setFocus()
+
+        if hasattr(self, 'hierarchy'):
+            # Detailed-table editing reuses the same contextual inline editor.
+            self.hierarchy.active_editor = None
+            parent_id = r_data.get('batch_id') if item_type == 'semester' else r_data.get('dept_id')
+            key = r_data.get({'semester':'sem_id','batch':'batch_id','department':'dept_id'}[item_type])
+            self.hierarchy.open_editor(item_type, key, parent_id)
+
+    def delete_context(self, kind, key):
+        records = {'department':self.department_records, 'batch':self.batch_records, 'semester':self.semester_records}[kind]
+        record = records.get(key)
+        if record is None:
+            return
+        if QMessageBox.question(self, f'Delete {kind}', f'Delete {kind} "{record.name}"?',
+                               QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                               QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            {'department':delete_department,'batch':delete_batch,'semester':delete_semester}[kind](key)
+        except (ValueError, SQLAlchemyError) as error:
+            QMessageBox.warning(self, f'Cannot delete {kind}', str(error))
+            return
+        if hasattr(self, 'hierarchy') and self.hierarchy.selected_key == (kind,key):
+            self.hierarchy.close_editor()
+        self.load_all_data()
 
     def delete_selected_item(self):
         selected_rows = self.table.selectionModel().selectedRows()
@@ -1167,6 +1215,8 @@ class DepartmentBatchSetupPage(QWidget):
         self.save_sem_btn.setText("Save Semester")
         self.cancel_sem_btn.setVisible(False)
         self._update_sem_preview()
+        if hasattr(self, 'hierarchy'):
+            self.hierarchy.close_editor()
 
     def save_batch(self):
         dept_id = self.batch_form_dept_combo.currentData()
@@ -1214,6 +1264,8 @@ class DepartmentBatchSetupPage(QWidget):
         self.save_batch_btn.setText("Save Batch")
         self.cancel_batch_btn.setVisible(False)
         self.batch_name_input.setFocus()
+        if hasattr(self, 'hierarchy'):
+            self.hierarchy.close_editor()
 
     def save_department(self):
         name = self.dept_name_input.text()
@@ -1242,6 +1294,8 @@ class DepartmentBatchSetupPage(QWidget):
         self.save_dept_btn.setText("Save Department")
         self.cancel_dept_btn.setVisible(False)
         self.dept_name_input.setFocus()
+        if hasattr(self, 'hierarchy'):
+            self.hierarchy.close_editor()
 
 
 def create_department_batch_setup_page() -> QWidget:

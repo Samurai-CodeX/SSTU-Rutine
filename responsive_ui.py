@@ -5,6 +5,7 @@ font. Layout geometry is the only work done on resize; data and focus stay put.
 """
 
 import re
+from styles import theme_stylesheet
 
 from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -63,6 +64,10 @@ class ResponsiveRow(QLayout):
 
     def addSpacing(self, spacing):
         self.setSpacing(max(self.spacing(), spacing))
+
+    def setStretch(self, index, stretch):
+        self._stretches[index] = stretch
+        self.invalidate()
 
     def count(self):
         return len(self._items)
@@ -242,6 +247,16 @@ class ContentStack(QStackedWidget):
         widget = self.currentWidget()
         return widget.sizeHint() if widget else QSize(0, 0)
 
+    def hasHeightForWidth(self):
+        widget = self.currentWidget()
+        return bool(widget and widget.hasHeightForWidth())
+
+    def heightForWidth(self, width):
+        widget = self.currentWidget()
+        if widget and widget.hasHeightForWidth():
+            return widget.heightForWidth(width)
+        return self.sizeHint().height()
+
 
 class DragScrollArea(QScrollArea):
     """Allow a shelf card to reach the grid above it in the stacked workspace."""
@@ -368,6 +383,21 @@ def prepare_page(page):
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    for box in page.findChildren(QDialogButtonBox):
+        if box.orientation() != Qt.Orientation.Horizontal:
+            continue
+        cancel = box.button(QDialogButtonBox.StandardButton.Cancel)
+        primary = box.button(QDialogButtonBox.StandardButton.Save) or box.button(QDialogButtonBox.StandardButton.Ok)
+        if cancel is not None and primary is not None:
+            footer = box.layout()
+            while footer.count():
+                footer.takeAt(0)
+            footer.addStretch()
+            for button in box.buttons():
+                if button not in (cancel,primary):
+                    footer.addWidget(button)
+            footer.addWidget(cancel)
+            footer.addWidget(primary)
     for label in page.findChildren(QLabel):
         if not isinstance(label, ElidedLabel) and label.minimumWidth() != label.maximumWidth():
             label.setWordWrap(True)
@@ -388,7 +418,7 @@ def prepare_page(page):
         table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         table.setTextElideMode(Qt.TextElideMode.ElideRight)
         table.setHorizontalScrollMode(QTableWidget.ScrollMode.ScrollPerPixel)
-        if not table.property("timetable"):
+        if not table.property("timetable") and not table.property("directory"):
             table.setWordWrap(False)
             table.setItemDelegate(_TableTooltipDelegate(table))
         update_table_metrics(table)
@@ -420,8 +450,11 @@ def _scale_style(obj):
     source = obj.property("responsiveSourceStyle") if style == previous else style
     if not source:
         return
+    themed = theme_stylesheet(source)
+    if isinstance(obj, QLabel) and not obj.property("badge") and "border-radius" not in themed:
+        themed = re.sub(r"background(?:-color)?:[^;{}]+;", "background: transparent;", themed)
     scaled = re.sub(r"font-size:\s*(\d+(?:\.\d+)?)px", lambda m:
-                    f"font-size: {base * float(m[1]) / 13:.2f}pt", source)
+                    f"font-size: {base * float(m[1]) / 13:.2f}pt", themed)
     obj.setProperty("responsiveSourceStyle", source)
     obj.setProperty("responsiveScaledStyle", scaled)
     if style != scaled:
@@ -457,6 +490,12 @@ class ResponsiveDialog(QDialog):
                     item = layout.takeAt(0)
                     if isinstance(item.widget(), QDialogButtonBox):
                         actions.append(item.widget())
+                    elif item.widget() is not None:
+                        body_layout.addWidget(item.widget())
+                    elif item.layout() is not None:
+                        child_layout = item.layout()
+                        child_layout.setParent(None)
+                        body_layout.addLayout(child_layout)
                     else:
                         body_layout.addItem(item)
                 layout.addWidget(scroll_page(body), 1)

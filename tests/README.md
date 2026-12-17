@@ -25,3 +25,9 @@ photo ownership, normal queries excluding BLOBs, JPEG orientation, PNG metadata
 removal, byte/dimension limits, crop controls, upload/change/remove, cancellation,
 remembered sessions, corrupt-photo fallback, and backup/restore with stored images.
 These checks use generated Qt images and temporary databases only.
+
+`test_expandable_design.py` exercises the department/batch/semester hierarchy,
+descendant search, expansion and detailed-table state, contextual inline editors,
+duplicate validation, and directory Add/Edit/Cancel/Delete workflows. It checks
+teacher, course, room and offering forms against the existing services, including
+empty directories, filtered selections and unsaved input during window resizing.

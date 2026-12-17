@@ -65,7 +65,7 @@ class RoutineCellDialog(QDialog):
         ]
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(16)
 
         # ── Slot header banner ────────────────────────────────────────

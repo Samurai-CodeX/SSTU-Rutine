@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
-    QPushButton,
     QScrollArea,
     QSizePolicy,
     QTableWidget,
@@ -24,6 +23,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from ui_components import AppButton as QPushButton
 from sqlalchemy.exc import SQLAlchemyError
 
 from responsive_ui import (
@@ -244,7 +244,7 @@ class DraggableOfferingCard(QFrame):
         self.drag_hint: QLabel | None = None
         if not is_done:
             self.bottom_row.addStretch(1)
-            self.drag_hint = QLabel("✋ Drag to slot")
+            self.drag_hint = QLabel('Drag to slot')
             self.drag_hint.setSizePolicy(
                 QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
             )
@@ -326,7 +326,7 @@ class OfferingShelfWidget(QWidget):
         h_layout.setContentsMargins(8, 6, 8, 6)
         h_layout.setSpacing(2)
 
-        title = QLabel("📚 Course Offerings")
+        title = QLabel('Course Offerings')
         title.setWordWrap(True)
         title.setStyleSheet(
             "font-size: 13px; font-weight: bold; color: #f1f5f9;"
@@ -425,8 +425,8 @@ class GeneratePage(QWidget):
         self.semester_records = {}
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(30, 24, 30, 24)
-        layout.setSpacing(15)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setSpacing(20)
 
         title = QLabel("Routine Generator & Organizer")
         title.setStyleSheet(TITLE_STYLE)
@@ -444,7 +444,7 @@ class GeneratePage(QWidget):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(15)
+        layout.setSpacing(20)
 
         description = QLabel(
             "Create a routine for your Batch and Semester. Once created, you can automatically "

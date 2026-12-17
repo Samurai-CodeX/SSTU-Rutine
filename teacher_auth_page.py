@@ -13,10 +13,10 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
-    QPushButton,
     QVBoxLayout,
     QWidget,
 )
+from ui_components import AppButton as QPushButton
 
 from responsive_ui import (
     MEDIUM,
@@ -209,8 +209,8 @@ class TeacherAuthPage(QWidget):
         self._switch_anim: QParallelAnimationGroup | None = None
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 20, 20, 20)
-        root.setSpacing(18)
+        root.setContentsMargins(24, 24, 24, 24)
+        root.setSpacing(20)
 
         # Clean page header (no extra badge button)
         header = QVBoxLayout()
@@ -530,7 +530,7 @@ class TeacherAuthPage(QWidget):
         profile_card.setObjectName("authCard")
         profile_card.setStyleSheet(CARD_FRAME_STYLE)
         p_layout = ResponsiveRow(profile_card)
-        p_layout.setContentsMargins(24, 20, 24, 20)
+        p_layout.setContentsMargins(20, 20, 20, 20)
         p_layout.setSpacing(18)
 
         self.avatar_badge = CircularAvatar(60)
@@ -578,10 +578,10 @@ class TeacherAuthPage(QWidget):
         edit_card.setObjectName("authCard")
         edit_card.setStyleSheet(CARD_FRAME_STYLE)
         edit_layout = QVBoxLayout(edit_card)
-        edit_layout.setContentsMargins(24, 20, 24, 20)
+        edit_layout.setContentsMargins(20, 20, 20, 20)
         edit_layout.setSpacing(12)
 
-        edit_title = QLabel("✏️  Edit Profile")
+        edit_title = QLabel('Edit Profile')
         edit_title.setStyleSheet(
             "color: #f1f5f9; font-size: 15px; font-weight: bold;"
             " background: transparent; border: none;"
@@ -649,7 +649,7 @@ class TeacherAuthPage(QWidget):
         db_t_layout.setContentsMargins(14, 12, 14, 12)
         db_t_layout.setSpacing(8)
 
-        db_title = QLabel("🗄️  Database Backup & Restore (Admin)")
+        db_title = QLabel('Database Backup & Restore (Admin)')
         db_title.setStyleSheet(
             "color: #f1f5f9; font-size: 13px; font-weight: bold;"
             " background: transparent; border: none;"
@@ -693,10 +693,10 @@ class TeacherAuthPage(QWidget):
         pw_card.setObjectName("authCard")
         pw_card.setStyleSheet(CARD_FRAME_STYLE)
         pw_layout = QVBoxLayout(pw_card)
-        pw_layout.setContentsMargins(24, 20, 24, 20)
+        pw_layout.setContentsMargins(20, 20, 20, 20)
         pw_layout.setSpacing(12)
 
-        pw_title = QLabel("🔒  Change Password")
+        pw_title = QLabel('Change Password')
         pw_title.setStyleSheet(
             "color: #f1f5f9; font-size: 15px; font-weight: bold;"
             " background: transparent; border: none;"
@@ -736,17 +736,17 @@ class TeacherAuthPage(QWidget):
         sess_card.setObjectName("authCard")
         sess_card.setStyleSheet(CARD_FRAME_STYLE)
         sess_layout = QVBoxLayout(sess_card)
-        sess_layout.setContentsMargins(24, 20, 24, 20)
+        sess_layout.setContentsMargins(20, 20, 20, 20)
         sess_layout.setSpacing(10)
 
-        sess_title = QLabel("🛡️  Active Session")
+        sess_title = QLabel('Active Session')
         sess_title.setStyleSheet(
             "color: #f1f5f9; font-size: 15px; font-weight: bold;"
             " background: transparent; border: none;"
         )
         sess_layout.addWidget(sess_title)
 
-        self.sess_status_badge = QLabel("●  Authenticated")
+        self.sess_status_badge = QLabel('Authenticated')
         self.sess_status_badge.setStyleSheet(BANNER_SUCCESS_STYLE)
         sess_layout.addWidget(self.sess_status_badge)
 
@@ -771,7 +771,7 @@ class TeacherAuthPage(QWidget):
         card.setObjectName("authCard")
         card.setStyleSheet(CARD_FRAME_STYLE)
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setContentsMargins(20, 20, 20, 20)
         title = QLabel("Profile Photo")
         title.setStyleSheet("font-size: 15px; font-weight: bold; background: transparent;")
         layout.addWidget(title)

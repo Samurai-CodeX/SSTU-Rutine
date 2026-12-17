@@ -2,10 +2,17 @@
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen
+from styles import ACCENT, ACCENT_DIM, BG_BASE, TEXT
 from PySide6.QtWidgets import (
-    QDialogButtonBox, QHBoxLayout, QLabel, QPushButton, QSlider, QSizePolicy,
-    QVBoxLayout, QWidget,
+    QDialogButtonBox,
+    QHBoxLayout,
+    QLabel,
+    QSlider,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
 )
+from ui_components import AppButton as QPushButton
 
 from profile_images import (
     ImageValidationError, decode_profile_image, encode_profile_png, render_profile_crop,
@@ -50,7 +57,7 @@ class CircularAvatar(QLabel):
         circle = QRectF((self.width() - side) / 2, (self.height() - side) / 2, side, side)
         clip = QPainterPath()
         clip.addEllipse(circle)
-        painter.fillPath(clip, QColor("#312e81"))
+        painter.fillPath(clip, QColor(ACCENT_DIM))
         if self.image is not None:
             painter.save()
             painter.setClipPath(clip)
@@ -64,10 +71,10 @@ class CircularAvatar(QLabel):
             font.setPixelSize(max(12, round(side * 0.32)))
             font.setBold(True)
             painter.setFont(font)
-            painter.setPen(QColor("#e0e7ff"))
+            painter.setPen(QColor(TEXT))
             painter.drawText(circle, Qt.AlignmentFlag.AlignCenter, self.text())
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor("#6366f1"), 1.5))
+        painter.setPen(QPen(QColor(ACCENT), 1))
         painter.drawEllipse(circle)
 
 
@@ -129,7 +136,7 @@ class PhotoCropCanvas(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
-        painter.fillRect(self.rect(), QColor("#0f172a"))
+        painter.fillRect(self.rect(), QColor(BG_BASE))
         view = self._view_rect()
         crop = self.crop_rect()
         scale = view.width() / crop.width()
@@ -141,7 +148,7 @@ class PhotoCropCanvas(QWidget):
         shade.addRect(view)
         shade.setFillRule(Qt.FillRule.OddEvenFill)
         painter.fillPath(shade, QColor(0, 0, 0, 170))
-        painter.setPen(QPen(QColor("#6366f1"), 2))
+        painter.setPen(QPen(QColor(ACCENT), 2))
         painter.drawRect(view)
         painter.setPen(QPen(QColor(255, 255, 255, 95), 1))
         for fraction in (1 / 3, 2 / 3):

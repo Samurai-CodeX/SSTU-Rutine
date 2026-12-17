@@ -5,13 +5,13 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QLineEdit,
-    QPushButton,
     QMessageBox,
     QTableWidget,
     QTableWidgetItem,
     QHeaderView,
     QAbstractItemView,
 )
+from ui_components import AppButton as QPushButton
 
 from department_service import (
     create_department,
@@ -38,8 +38,8 @@ class DepartmentDataPage(QWidget):
         self.selected_department_id = None
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(30, 30, 30, 30)
-        layout.setSpacing(15)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setSpacing(20)
 
         title = QLabel("Departments")
         title.setWordWrap(True)

@@ -1,3 +1,4 @@
+from directory_ui import DirectoryController
 from PySide6.QtWidgets import (
     QWidget,
     QLabel,
@@ -6,13 +7,13 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QComboBox,
     QSpinBox,
-    QPushButton,
     QMessageBox,
     QTableWidget,
     QTableWidgetItem,
     QHeaderView,
     QAbstractItemView,
 )
+from ui_components import AppButton as QPushButton
 
 from responsive_ui import ResponsiveRow, prepare_page
 
@@ -60,8 +61,8 @@ class CourseOfferingDataPage(QWidget):
         self.offering_records = {}
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(30, 30, 30, 30)
-        layout.setSpacing(15)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setSpacing(20)
 
         title = QLabel("Course Offerings")
         title.setWordWrap(True)
@@ -220,6 +221,9 @@ class CourseOfferingDataPage(QWidget):
         self.load_semester_options()
         self.load_offerings()
         self.update_requirement_summary()
+        DirectoryController(self, kind='Offering', table=self.offering_table, form=offering_group,
+                            reset=self.reset_form, edit=self.edit_selected_offering, delete=self.delete_selected_offering,
+                            name_column=4, category_column=-1, description='Connect courses and teachers to a batch semester, with their weekly slot requirements.')
         prepare_page(self)
 
     def showEvent(self, event):
@@ -527,6 +531,8 @@ class CourseOfferingDataPage(QWidget):
         )
 
     def load_offerings(self):
+        if hasattr(self, "directory"):
+            self.directory.capture_state()
         offerings = get_course_offerings()
 
         self.offering_records.clear()
@@ -607,6 +613,8 @@ class CourseOfferingDataPage(QWidget):
                 row,
                 max(60, self.offering_table.rowHeight(row)),
             )
+        if hasattr(self, "directory"):
+            self.directory.refresh()
 
     def get_selected_offering(self):
         rows = (
@@ -828,6 +836,8 @@ class CourseOfferingDataPage(QWidget):
             "Save Course Offering"
         )
         self.handle_course_change()
+        if hasattr(self, "directory"):
+            self.directory.finish_save()
 
 
 def create_course_offering_data_page() -> QWidget:

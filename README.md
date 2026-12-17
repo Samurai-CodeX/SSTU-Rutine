@@ -1,5 +1,12 @@
 # SSTU Prohor
 
+Academic Data uses expandable department and batch rows, with semester editors
+inside their batch. Search reveals matching records and their parent context;
+the Detailed table view retains the full academic data table. Teachers, Courses,
+Offerings and Rooms share searchable directories and Add/Edit dialogs. The shell,
+dashboard, generator, saved routines, settings and Teacher Portal use the same
+spacing, colors, outline icons and responsive Qt controls.
+
 In **Teacher Portal → Profile Photo**, upload a JPEG or PNG, reposition the square
 crop, adjust zoom, and save. Changes appear immediately in the profile, dashboard,
 and sidebar. Remove restores the initials avatar; cancelling preserves the photo.

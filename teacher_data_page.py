@@ -1,3 +1,4 @@
+from directory_ui import DirectoryController
 from PySide6.QtWidgets import (
     QWidget,
     QLabel,
@@ -6,13 +7,13 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QComboBox,
     QLineEdit,
-    QPushButton,
     QMessageBox,
     QTableWidget,
     QTableWidgetItem,
     QHeaderView,
     QAbstractItemView,
 )
+from ui_components import AppButton as QPushButton
 
 from department_service import get_departments
 from teacher_service import (
@@ -42,8 +43,8 @@ class TeacherDataPage(QWidget):
         self.teacher_records = {}
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(30, 30, 30, 30)
-        layout.setSpacing(15)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setSpacing(20)
 
         title = QLabel("Teachers")
         title.setWordWrap(True)
@@ -201,6 +202,9 @@ class TeacherDataPage(QWidget):
         self.update_guest_fields()
         self.load_departments()
         self.load_teachers()
+        DirectoryController(self, kind='Teacher', table=self.teacher_table, form=teacher_group,
+                            reset=self.reset_form, edit=self.edit_selected_teacher, delete=self.delete_selected_teacher,
+                            name_column=3, category_column=-1, description='Find teachers by name, code, department, designation or affiliation.')
         prepare_page(self)
 
     def showEvent(self, event):
@@ -261,6 +265,8 @@ class TeacherDataPage(QWidget):
             )
 
     def load_teachers(self):
+        if hasattr(self, "directory"):
+            self.directory.capture_state()
         teachers = get_teachers()
 
         self.teacher_records.clear()
@@ -302,6 +308,8 @@ class TeacherDataPage(QWidget):
                     column,
                     QTableWidgetItem(value),
                 )
+        if hasattr(self, "directory"):
+            self.directory.refresh()
 
     def get_selected_teacher(self):
         selected_rows = (
@@ -512,6 +520,8 @@ class TeacherDataPage(QWidget):
         self.teacher_table.clearSelection()
         self.save_button.setText("Save Teacher")
         self.teacher_name_input.setFocus()
+        if hasattr(self, "directory"):
+            self.directory.finish_save()
 
 
 def create_teacher_data_page() -> QWidget:

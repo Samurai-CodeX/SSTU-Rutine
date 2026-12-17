@@ -5,13 +5,13 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QComboBox,
-    QPushButton,
     QMessageBox,
     QTableWidget,
     QTableWidgetItem,
     QHeaderView,
     QAbstractItemView,
 )
+from ui_components import AppButton as QPushButton
 
 from responsive_ui import ResponsiveRow, prepare_page
 
@@ -54,8 +54,8 @@ class SemesterDataPage(QWidget):
         self.semester_records = {}
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(30, 30, 30, 30)
-        layout.setSpacing(15)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setSpacing(20)
 
         title = QLabel("Semesters")
         title.setWordWrap(True)

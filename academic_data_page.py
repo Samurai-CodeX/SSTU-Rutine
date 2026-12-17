@@ -1,4 +1,4 @@
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
     QWidget,
     QLabel,
@@ -20,7 +20,8 @@ from schedule_settings_page import (
     create_schedule_settings_page,
 )
 from teacher_data_page import create_teacher_data_page
-from styles import TAB_STYLE, TITLE_STYLE
+from styles import DESCRIPTION_STYLE, TAB_STYLE, TITLE_STYLE
+from ui_components import outline_icon
 
 
 class AcademicDataPage(QWidget):
@@ -35,12 +36,17 @@ class AcademicDataPage(QWidget):
         title.setWordWrap(True)
         title.setStyleSheet(TITLE_STYLE)
         layout.addWidget(title)
+        description = QLabel('Manage departments, batches and semesters for your academic structure.')
+        description.setWordWrap(True)
+        description.setStyleSheet(DESCRIPTION_STYLE)
+        layout.addWidget(description)
 
         self.tabs = QTabWidget()
         self.tabs.setStyleSheet(TAB_STYLE)
         self.tabs.setUsesScrollButtons(True)
         self.tabs.tabBar().setExpanding(False)
         self.tabs.setElideMode(Qt.TextElideMode.ElideNone)
+        self.tabs.setIconSize(QSize(20,20))
 
         pages = [
             (
@@ -73,6 +79,9 @@ class AcademicDataPage(QWidget):
             scroll = scroll_page(page)
             index = self.tabs.addTab(scroll, label)
             self.tabs.setTabToolTip(index, label.replace("&&", "&"))
+            self.tabs.setTabIcon(index,outline_icon(['layers','users','course','layers','room','calendar'][index]))
+            if index == 0:
+                self.tabs.setTabText(index,'Setup')
 
         layout.addWidget(self.tabs, 1)
         prepare_page(self)
