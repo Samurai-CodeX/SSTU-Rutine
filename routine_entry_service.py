@@ -1205,6 +1205,7 @@ def swap_routine_sessions(
 
 def get_semester_offering_stats(plan_id: int, semester_id: int) -> list[dict]:
     """Return status of all course offerings for a semester, including how many sessions are scheduled."""
+    require_admin()
     with SessionLocal() as session:
         offerings = list(
             session.scalars(
@@ -1217,12 +1218,16 @@ def get_semester_offering_stats(plan_id: int, semester_id: int) -> list[dict]:
             ).all()
         )
         stats = []
+        courses = {c.id:c for c in session.scalars(select(Course).where(Course.id.in_({o.course_id for o in offerings}))).all()}
+        teachers = {t.id:t for t in session.scalars(select(Teacher).where(Teacher.id.in_({o.teacher_id for o in offerings}))).all()}
+        from collections import Counter
+        occupied = Counter(e.course_offering_id for e in current_entries)
         from course_service import get_course_short_name
         for o in offerings:
-            course = session.get(Course, o.course_id)
-            teacher = session.get(Teacher, o.teacher_id)
+            course = courses.get(o.course_id)
+            teacher = teachers.get(o.teacher_id)
             consec = o.consecutive_slots or 1
-            slots_occupied = sum(1 for e in current_entries if e.course_offering_id == o.id)
+            slots_occupied = occupied[o.id]
             scheduled_sessions = slots_occupied // consec
             short_name = get_course_short_name(course, course.title if course else "")
             stats.append({

@@ -4,9 +4,10 @@ from PySide6.QtCore import (
     QEasingCurve,
     QParallelAnimationGroup,
     QPropertyAnimation,
+    QSize,
     Qt,
 )
-from PySide6.QtGui import QFontMetrics, QIcon, QPixmap
+from PySide6.QtGui import QFontMetrics, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMessageBox,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -68,8 +70,9 @@ class MainWindow(QWidget):
         # Animation references — keep animations alive during transitions
         self._page_anim = None
         self._sidebar_anim = None
-        self._sidebar_collapsed = False
+        self._sidebar_collapsed = True
         self._current_teacher = None
+        self._navigation_account_id = None
         self._setup_ui()
         prepare_page(self)
         QApplication.instance()._responsive_ui.fonts_changed.connect(self._sync_sidebar_width)
@@ -123,6 +126,8 @@ class MainWindow(QWidget):
         main_layout.setSpacing(0)
         main_layout.addWidget(sidebar)
         main_layout.addWidget(self.pages, 1)
+        self._navigation_account_id = getattr(self._current_teacher, 'id', None)
+        self.teacher_auth_page.auth_changed.connect(self._navigate_after_login)
 
     def _create_sidebar(self) -> QWidget:
         self.sidebar = QWidget()
@@ -133,14 +138,15 @@ class MainWindow(QWidget):
         layout.setSpacing(4)
         self._sidebar_layout = layout
 
-        # Toggle button row (always above logo so it never overlaps when collapsed)
+        # The logo expands the compact sidebar; the adjacent arrow collapses it.
         toggle_row = QHBoxLayout()
         toggle_row.setContentsMargins(0, 0, 0, 4)
-        toggle_row.addStretch()
+        toggle_row.setSpacing(20)
 
         self._sidebar_toggle_btn = QPushButton("◀")
         self._sidebar_toggle_btn.setFixedSize(28, 28)
         self._sidebar_toggle_btn.setToolTip("Collapse sidebar")
+        self._sidebar_toggle_btn.setAccessibleName("Collapse sidebar")
         self._sidebar_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._sidebar_toggle_btn.setStyleSheet("""
             QPushButton {
@@ -160,37 +166,23 @@ class MainWindow(QWidget):
             }
         """)
         self._sidebar_toggle_btn.clicked.connect(self.toggle_sidebar)
-        toggle_row.addWidget(self._sidebar_toggle_btn)
         self._sidebar_toggle_row = toggle_row
         layout.addLayout(toggle_row)
 
-        # App icon / logo (dark theme) — own row below toggle button
-        self._sidebar_icon = QLabel()
-        self._sidebar_icon.setStyleSheet("background: transparent; padding: 0;")
-        self._sidebar_icon.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self._sidebar_icon = QToolButton()
+        self._sidebar_icon.setFixedSize(52, 52)
+        self._sidebar_icon.setStyleSheet("""
+            QToolButton { background: transparent; border: 1px solid transparent;
+                border-radius: 8px; padding: 1px; min-height: 0; min-width: 0; }
+            QToolButton:hover { background: #111D30; }
+            QToolButton:focus { border-color: #6860F5; }
+        """)
         logo_path = get_logo_path("dark")
-        if logo_path.exists():
-            self._logo_pixmap_full = QPixmap(str(logo_path)).scaled(
-                48,
-                48,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            self._logo_pixmap_mini = QPixmap(str(logo_path)).scaled(
-                36,
-                36,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            self._sidebar_icon.setPixmap(self._logo_pixmap_full)
-        else:
-            self._logo_pixmap_full = None
-            self._logo_pixmap_mini = None
-            self._sidebar_icon.setText("📅")
-            self._sidebar_icon.setStyleSheet(
-                "font-size: 28px; background: transparent; padding: 0;"
-            )
-        layout.addWidget(self._sidebar_icon)
+        self._sidebar_icon.setIcon(QIcon(str(logo_path)) if logo_path.exists() else outline_icon('calendar'))
+        self._sidebar_icon.clicked.connect(self._expand_sidebar_from_logo)
+        toggle_row.addWidget(self._sidebar_icon)
+        toggle_row.addStretch()
+        toggle_row.addWidget(self._sidebar_toggle_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         # App name — override SIDEBAR_STYLE QLabel defaults
         self._sidebar_name = QLabel(APP_NAME)
@@ -231,7 +223,7 @@ class MainWindow(QWidget):
         self.nav_group.setExclusive(True)
 
         nav_items = [
-            ("🏠", "Overview", 0),
+            ("🏠", "Dashboard", 0),
             ("🏫", "Academic Data", 1),
             ("🗓️", "Generate", 2),
             ("📄", "Routines", 3),
@@ -243,6 +235,7 @@ class MainWindow(QWidget):
             btn = QPushButton(f"{icon}  {text}")
             btn.setCheckable(True)
             btn.setToolTip(text)
+            btn.setAccessibleName(text)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             self.nav_group.addButton(btn, page_id)
             layout.addWidget(btn)
@@ -263,6 +256,7 @@ class MainWindow(QWidget):
         about_button.setIcon(outline_icon("info"))
         about_button.setCheckable(True)
         about_button.setToolTip(f"About {APP_NAME}")
+        about_button.setAccessibleName("About")
         about_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.nav_group.addButton(about_button, self.about_page_id)
         self._nav_items_meta.append((about_button, "", "About"))
@@ -320,7 +314,8 @@ class MainWindow(QWidget):
         sidebar_layout.addWidget(navigation, 1)
         sidebar_layout.addWidget(footer)
         self.sidebar.setStyleSheet(SIDEBAR_STYLE)
-        self.sidebar.setFixedWidth(self._expanded_sidebar_width())
+        self._apply_sidebar_state()
+        self._sync_sidebar_width()
         return self.sidebar
 
     def _expanded_sidebar_width(self):
@@ -335,6 +330,7 @@ class MainWindow(QWidget):
 
     def toggle_sidebar(self) -> None:
         """Smoothly collapse or expand the navigation sidebar."""
+        focus_arrow = self._sidebar_toggle_btn.hasFocus()
         self._sidebar_collapsed = not self._sidebar_collapsed
         target_width = 68 if self._sidebar_collapsed else self._expanded_sidebar_width()
         current_width = self.sidebar.width()
@@ -359,8 +355,16 @@ class MainWindow(QWidget):
         group.addAnimation(anim_max)
         self._sidebar_anim = group
         group.start()
+        self._apply_sidebar_state()
+        if self._sidebar_collapsed and focus_arrow:
+            self._sidebar_icon.setFocus(Qt.FocusReason.OtherFocusReason)
 
-        # Update sidebar contents for collapsed/expanded state
+    def _expand_sidebar_from_logo(self):
+        if self._sidebar_collapsed:
+            self.toggle_sidebar()
+            self._sidebar_toggle_btn.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _apply_sidebar_state(self):
         collapsed = self._sidebar_collapsed
         self._sidebar_name.setVisible(not collapsed)
         self._sidebar_tagline.setVisible(not collapsed)
@@ -370,14 +374,11 @@ class MainWindow(QWidget):
         self._sidebar_compact_footer.setVisible(collapsed)
         self._sidebar_footer.layout().setContentsMargins(8 if collapsed else 12, 0, 8 if collapsed else 12, 16)
 
-        if self._logo_pixmap_full is not None and self._logo_pixmap_mini is not None:
-            self._sidebar_icon.setPixmap(
-                self._logo_pixmap_mini if collapsed else self._logo_pixmap_full
-            )
-        self._sidebar_icon.setAlignment(
-            (Qt.AlignmentFlag.AlignCenter if collapsed else Qt.AlignmentFlag.AlignLeft)
-            | Qt.AlignmentFlag.AlignVCenter
-        )
+        self._sidebar_icon.setIconSize(QSize(36,36) if collapsed else QSize(48,48))
+        self._sidebar_icon.setToolTip('Expand sidebar' if collapsed else APP_NAME)
+        self._sidebar_icon.setAccessibleName('Expand sidebar' if collapsed else f'{APP_NAME} logo')
+        self._sidebar_icon.setFocusPolicy(Qt.FocusPolicy.StrongFocus if collapsed else Qt.FocusPolicy.NoFocus)
+        self._sidebar_icon.setCursor(Qt.CursorShape.PointingHandCursor if collapsed else Qt.CursorShape.ArrowCursor)
         self._sidebar_layout.setContentsMargins(
             8 if collapsed else 12,
             16,
@@ -385,10 +386,7 @@ class MainWindow(QWidget):
             20,
         )
 
-        self._sidebar_toggle_btn.setText("▶" if collapsed else "◀")
-        self._sidebar_toggle_btn.setToolTip(
-            "Expand sidebar" if collapsed else "Collapse sidebar"
-        )
+        self._sidebar_toggle_btn.setVisible(not collapsed)
 
         collapsed_btn_style = """
             QPushButton {
@@ -422,6 +420,13 @@ class MainWindow(QWidget):
 
         self._update_auth_status(self._current_teacher)
 
+    def _navigate_after_login(self, teacher):
+        account_id = getattr(teacher, 'id', None)
+        previous_id = self._navigation_account_id
+        self._navigation_account_id = account_id
+        if account_id is not None and account_id != previous_id:
+            self._navigate_to(0)
+
     def _schedule_settings_changed(self) -> None:
         if self.generate_page.pages.currentIndex() == 1:
             self.generate_page.load_selected_grid()
@@ -450,6 +455,19 @@ class MainWindow(QWidget):
 
     def _update_auth_status(self, teacher) -> None:
         self._current_teacher = teacher
+        if teacher is None or teacher.role != ROLE_ADMIN:
+            # Discard admin-only browse snapshots before another role can see
+            # any retained filter options. Login/Profile/About have no filters.
+            for index in (1,2,3,4):
+                page = self.academic_data_page.tabs.widget(index).widget()
+                if hasattr(page,'directory'):
+                    page.directory.filters.set_records([])
+                    page.directory.filters.clear()
+            hierarchy = self.academic_data_page.tabs.widget(0).widget().hierarchy
+            for toolbar in (hierarchy.filters,self.generate_page.plan_filters,
+                            self.generate_page.grid.filters,self.generate_page.shelf.filters):
+                toolbar.set_records([])
+                toolbar.clear()
         self.sidebar_avatar.setVisible(teacher is not None)
         self.auth_status_label.setVisible(not self._sidebar_collapsed or teacher is None)
         if teacher is not None:

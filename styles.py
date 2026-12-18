@@ -13,6 +13,10 @@ TEXT = '#F1F5F9'
 SECONDARY = '#A7B4C8'
 MUTED = '#7F8DA3'
 DANGER = '#F87171'
+SUCCESS = '#10B981'
+SUCCESS_DIM = '#064E3B'
+SUCCESS_TEXT = '#6EE7B7'
+DANGER_DIM = '#3B1820'
 PAGE_MARGIN = 24
 SECTION_GAP = 20
 CARD_PADDING = 20
@@ -89,13 +93,15 @@ PRIMARY_BUTTON_STYLE = _button(ACCENT, TEXT, ACCENT, ACCENT_HOVER)
 SECONDARY_BUTTON_STYLE = _button(BG_INSET, SECONDARY, BORDER, BG_CARD)
 CANCEL_BUTTON_STYLE = SECONDARY_BUTTON_STYLE
 DAY_BUTTON_STYLE = f'''
-QPushButton {{ background: {BG_INSET}; color: {MUTED}; border: 1px solid {BORDER};
+QPushButton {{ background: {DANGER_DIM}; color: {DANGER}; border: 1px solid {DANGER};
     border-radius: 8px; padding: 9px 12px; min-height: 20px; font-size: 13px; }}
-QPushButton:hover {{ background: {BG_CARD}; color: {TEXT}; border-color: {SECONDARY}; }}
-QPushButton:checked {{ background: {ACCENT_DIM}; color: {TEXT}; border-color: {ACCENT}; }}
-QPushButton:checked:hover {{ background: {ACCENT_DIM}; border-color: {SECONDARY}; }}
-QPushButton:focus {{ border-color: {TEXT}; }}
-QPushButton:disabled {{ background: {BG_INSET}; color: {MUTED}; border-color: {BORDER}; }}
+QPushButton:hover {{ background: #4A222B; border-color: {DANGER}; }}
+QPushButton:checked {{ background: {SUCCESS_DIM}; color: {SUCCESS_TEXT}; border-color: {SUCCESS}; }}
+QPushButton:checked:hover {{ background: #0B4837; border-color: {SUCCESS}; }}
+QPushButton:focus {{ border: 2px solid {DANGER}; }}
+QPushButton:checked:focus {{ border: 2px solid {SUCCESS}; }}
+QPushButton:disabled {{ background: {DANGER_DIM}; color: {DANGER}; border-color: #794953; }}
+QPushButton:checked:disabled {{ background: {SUCCESS_DIM}; color: {SUCCESS_TEXT}; border-color: #2D715A; }}
 '''
 DANGER_BUTTON_STYLE = _button('transparent', DANGER, BORDER, '#392B3D')
 SUCCESS_BUTTON_STYLE = PRIMARY_BUTTON_STYLE

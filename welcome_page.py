@@ -378,9 +378,11 @@ class BentoWelcomePage(QWidget):
                                   "teachers, and classrooms and automatically generates conflict-free "
                                   "class routines with flexible editing and export options.", 18))
         self.hero_actions = QWidget()
+        self.hero_actions.setObjectName('welcomeActions')
+        self.hero_actions.setStyleSheet('QWidget#welcomeActions { background: transparent; border: none; }')
         self.hero_actions.setMaximumWidth(500)
         actions = ResponsiveRow(self.hero_actions, breakpoint=500)
-        actions.setSpacing(18)
+        actions.setSpacing(20)
         self.sign_in_button = AppButton("Sign in →")
         self.sign_in_button.setIcon(outline_icon("lock", TEXT))
         self.sign_in_button.setIconSize(QSize(23, 23))

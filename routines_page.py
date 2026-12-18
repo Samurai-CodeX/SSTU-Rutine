@@ -30,6 +30,8 @@ from department_service import get_departments
 from room_service import get_rooms
 from semester_service import get_semesters
 from teacher_service import get_teachers
+from filter_toolbar import FilterToolbar
+from filter_records import PLAN_FILTERS, plan_records as plan_filter_records
 from routine_entry_service import get_routine_entries
 from schedule_service import DEFAULT_WORKING_DAYS, get_working_days
 from routine_plan_service import (
@@ -38,6 +40,7 @@ from routine_plan_service import (
     publish_routine_plan,
     return_routine_plan_to_draft,
     update_routine_plan,
+    get_plan_teacher_ids,
 )
 from styles import PRIMARY_BUTTON_STYLE, SECONDARY_BUTTON_STYLE, DANGER_BUTTON_STYLE, TABLE_STYLE, TITLE_STYLE
 from teacher_auth import (
@@ -105,17 +108,18 @@ class RoutinesPage(QWidget):
         self.plan_scope_combo = QComboBox()
         mode_row.addWidget(self.plan_scope_combo)
         layout.addLayout(mode_row)
-        search_row = ResponsiveRow()
-        search_row.setSpacing(10)
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("Search routine, department, batch or semester...")
-        self.search.textChanged.connect(self.render_list)
-        search_row.addWidget(self.search, 1)
+        self.filters = FilterToolbar(PLAN_FILTERS, placeholder='Search routine, department, batch or semester…')
+        self.search = self.filters.search
+        self.filters.changed.connect(self.render_list)
+        layout.addWidget(self.filters)
         self.refresh_button = QPushButton("↻ Refresh")
         self.refresh_button.setStyleSheet(SECONDARY_BUTTON_STYLE)
         self.refresh_button.clicked.connect(self.refresh_routines)
-        search_row.addWidget(self.refresh_button)
-        layout.addLayout(search_row)
+        layout.addWidget(self.refresh_button,0,Qt.AlignmentFlag.AlignRight)
+        export_scope = QLabel('PDF export uses the full selected routine or the explicit timetable scope above.')
+        export_scope.setWordWrap(True)
+        export_scope.setStyleSheet(INFO_STYLE)
+        layout.addWidget(export_scope)
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels([
             "ID", "Department", "Batch", "Semester", "Routine Name", "Session", "Status",
@@ -160,7 +164,11 @@ class RoutinesPage(QWidget):
         prepare_page(self)
 
     def set_account(self, account) -> None:
+        previous = self._current_account
         self._current_account = account
+        if (getattr(previous,'id',None),getattr(previous,'role',None)) != (getattr(account,'id',None),getattr(account,'role',None)):
+            self.filters.set_records([])
+            self.filters.clear()
         is_admin = account is not None and account.role == ROLE_ADMIN
         self.mode_label.setVisible(is_admin)
         self.mode_combo.setVisible(is_admin)
@@ -199,7 +207,7 @@ class RoutinesPage(QWidget):
         is_plan_mode = is_admin and mode == "plan"
         is_agg_mode = is_admin and mode in ("teacher", "room")
 
-        self.search.setVisible(is_plan_mode)
+        self.filters.setVisible(is_plan_mode)
         self.refresh_button.setVisible(is_plan_mode)
         self.table.setVisible(is_plan_mode)
         self.edit_button.setVisible(is_plan_mode)
@@ -214,6 +222,8 @@ class RoutinesPage(QWidget):
 
     def _populate_target_combos(self) -> None:
         mode = self.mode_combo.currentData()
+        previous_target = self.target_combo.currentData()
+        previous_scope = self.plan_scope_combo.currentData()
         self.target_combo.blockSignals(True)
         self.target_combo.clear()
         if mode == "teacher":
@@ -226,6 +236,7 @@ class RoutinesPage(QWidget):
                 self.target_combo.addItem(
                     f"{r.building_name} — {r.room_name} ({r.room_type})", r.id
                 )
+        self.target_combo.setCurrentIndex(max(0,self.target_combo.findData(previous_target)))
         self.target_combo.blockSignals(False)
 
         self.plan_scope_combo.blockSignals(True)
@@ -234,6 +245,7 @@ class RoutinesPage(QWidget):
         self.plan_scope_combo.addItem("Published Plans Only", "PUBLISHED")
         for p in self.plans.values():
             self.plan_scope_combo.addItem(f"Plan: {p.name} [{p.status}]", p.id)
+        self.plan_scope_combo.setCurrentIndex(max(0,self.plan_scope_combo.findData(previous_scope)))
         self.plan_scope_combo.blockSignals(False)
 
     def _selected_plan_ids_for_admin(self) -> list[int] | None:
@@ -257,6 +269,7 @@ class RoutinesPage(QWidget):
         acc = self._current_account
         if acc is None or acc.role != ROLE_ADMIN:
             self.plans = {}
+            self.filters.set_records([])
             self.render_list()
             return True
         try:
@@ -266,6 +279,7 @@ class RoutinesPage(QWidget):
             plans = {item.id: item for item in get_routine_plans()}
             teachers = {item.id: item for item in get_teachers()}
             rooms = {item.id: item for item in get_rooms()}
+            relations = get_plan_teacher_ids(plans)
         except SQLAlchemyError as error:
             self.plans = {}
             self.render_list()
@@ -274,6 +288,9 @@ class RoutinesPage(QWidget):
         self.departments, self.batches = departments, batches
         self.semesters, self.plans = semesters, plans
         self.teachers, self.rooms = teachers, rooms
+        rows, labels = plan_filter_records(list(plans.values()),list(departments.values()),list(batches.values()),
+                                          list(semesters.values()),list(teachers.values()),relations)
+        self.filters.set_records(rows,labels)
         self._populate_target_combos()
         self.render_list()
         return True
@@ -289,9 +306,9 @@ class RoutinesPage(QWidget):
 
     def render_list(self):
         selected_id = self.selected_id()
-        query = self.search.text().strip().casefold()
+        matching = self.filters.matching_ids()
         rows = [(plan, self.row_values(plan)) for plan in self.plans.values()]
-        rows = [(plan, values) for plan, values in rows if query in " ".join(values).casefold()]
+        rows = [(plan, values) for plan, values in rows if plan.id in matching]
         self.table.blockSignals(True)
         self.table.clearContents()
         self.table.setRowCount(len(rows))
@@ -315,6 +332,7 @@ class RoutinesPage(QWidget):
                 self.table.selectRow(row)
         self.table.blockSignals(False)
         self.status.setText(f"{len(rows)} routine(s) shown. Select a row to continue.")
+        self.filters.set_result_count(len(rows),len(self.filters.records),'routines')
         self.update_actions()
 
     def update_actions(self):

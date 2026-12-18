@@ -3,6 +3,7 @@ from tests.isolated_db import IsolatedDBTestCase
 
 from unittest.mock import patch
 from PySide6.QtCore import QCoreApplication, QEvent, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton, QToolButton
 import batch_service
 import course_service
@@ -82,6 +83,7 @@ class TestExpandableDesign(IsolatedDBTestCase):
         self.assertEqual(next(b for b in batch_service.get_batches() if b.id==self.batch).name,'First Batch')
         self.assertIsNone(h.active_editor)
         h.search.setText('Special Cohort')
+        QTest.qWait(280)
         self.settle()
         self.assertFalse(h.department_rows[self.department].isVisible())
         self.assertTrue(h.department_rows[self.other_department].isVisible())
@@ -90,9 +92,11 @@ class TestExpandableDesign(IsolatedDBTestCase):
         self.settle()
         self.assertEqual(h.search.text(),'Special Cohort')
         h.search.clear()
+        QTest.qWait(280)
         self.assertTrue(h.department_rows[self.department].expanded)
         self.assertFalse(h.department_rows[self.other_department].expanded)
         h.search.setText('1st Year')
+        QTest.qWait(280)
         self.assertTrue(h.batch_rows[self.batch].body.isVisible())
 
     def test_inline_semester_create_edit_cancel_validation_and_delete(self):
@@ -206,9 +210,11 @@ class TestExpandableDesign(IsolatedDBTestCase):
             getattr(page,loader)()
             self.assertEqual(directory.selected_id(),before)
             directory.search.setText('not-a-match')
+            QTest.qWait(280)
             self.assertTrue(all(directory.table.isRowHidden(r) for r in range(directory.table.rowCount())))
             self.assertFalse(page.edit_button.isEnabled())
             directory.search.clear()
+            QTest.qWait(280)
             directory.select_id(str(record_id))
             page.edit_button.click()
             self.settle()
@@ -304,6 +310,7 @@ class TestExpandableDesign(IsolatedDBTestCase):
             page.save_button.click()
         self.assertEqual(course_offering_service.get_course_offerings()[0].weekly_sessions,2)
         d.search.setText('First Batch')
+        QTest.qWait(280)
         self.assertFalse(d.table.isRowHidden(0))
         d.select_id(str(offering.id))
         with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes), patch.object(QMessageBox,'information'):

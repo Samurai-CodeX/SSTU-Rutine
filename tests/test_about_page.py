@@ -69,6 +69,8 @@ class TestAboutPage(IsolatedDBTestCase):
 
     def test_public_navigation_footer_exact_text_and_avatar_survive_collapse(self):
         window = self.window()
+        window.toggle_sidebar()
+        self.settle()
         button = window.nav_group.button(window.about_page_id)
         self.assertTrue(button.isVisible())
         button.click()
@@ -169,6 +171,8 @@ class TestAboutPage(IsolatedDBTestCase):
 
     def test_narrow_layout_scrolling_and_footer_remain_reachable_with_large_fonts(self):
         window = self.window()
+        window.toggle_sidebar()
+        self.settle()
         window.teacher_auth_page._set_active_session(self.auth.login("ADM", "Admin1234"))
         window._navigate_to(window.about_page_id)
         for scale in (1, 1.5):

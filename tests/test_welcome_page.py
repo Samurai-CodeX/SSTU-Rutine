@@ -160,6 +160,8 @@ class TestWelcomePage(IsolatedDBTestCase):
         self.assertFalse(overview._countdown_timer.isActive())
 
     def test_three_layouts_sidebar_reflow_focus_scroll_and_widget_identity(self):
+        self.win.toggle_sidebar()  # Check the existing expanded-content breakpoints.
+        self.settle()
         cards = [self.page.hero, self.page.smart, self.page.drag, self.page.sample, self.page.labs, self.page.pdf]
         table = self.page.sample_table
         spy = QSignalSpy(self.page.auth_requested)

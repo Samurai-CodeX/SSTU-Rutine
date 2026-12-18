@@ -63,6 +63,10 @@ from styles import (
 from teacher_auth import ROLE_ADMIN
 from teacher_service import get_teachers
 from welcome_page import BentoWelcomePage
+from filter_toolbar import FilterToolbar
+from filter_records import DEPARTMENT, BATCH, TYPE, scope_labels
+from batch_service import get_batches
+from semester_service import get_semesters
 
 
 CARD_STYLE_DARK = """
@@ -530,6 +534,7 @@ class OverviewPage(QWidget):
         t_header = ResponsiveRow()
         t_header.setSpacing(8)
         t_title = QLabel("Today's Classes")
+        self.classes_title = t_title
         t_title.setStyleSheet(
             "color: #f1f5f9; font-size: 15px; font-weight: bold;"
             " background: transparent; border: none;"
@@ -553,6 +558,13 @@ class OverviewPage(QWidget):
         )
         t_header.addWidget(self.today_count_badge)
         t_layout.addLayout(t_header)
+        self.class_filters = FilterToolbar((DEPARTMENT,BATCH,TYPE), placeholder='Search my classes…')
+        self.class_filters.add_filter('day','Day','All days',static=('Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'))
+        self.class_filters.changed.connect(self._render_filtered_classes)
+        self._class_context = None
+        self._class_pairs = []
+        self._class_filter_account = None
+        t_layout.addWidget(self.class_filters)
 
         self.today_list_container = QWidget()
         self.today_list_container.setStyleSheet("background: transparent;")
@@ -687,6 +699,12 @@ class OverviewPage(QWidget):
         if teacher is not None and (previous is None or (previous.id, previous.role) != (teacher.id, teacher.role)):
             self.stack.setCurrentIndex(0)
         self.current_teacher = teacher
+        if getattr(previous,'id',None) != getattr(teacher,'id',None):
+            self._class_context = None
+            self._class_pairs = []
+            self.class_filters.set_records([])
+            self.class_filters.clear()
+            self._class_filter_account = None
         if teacher is None:
             self.dash_avatar.set_image(None)
             self._countdown_timer.stop()
@@ -731,6 +749,8 @@ class OverviewPage(QWidget):
             plans = get_routine_plans()
             offerings = get_course_offerings()
             rooms = get_rooms()
+            batches = get_batches()
+            semesters = get_semesters()
         except SQLAlchemyError:
             return
 
@@ -763,6 +783,9 @@ class OverviewPage(QWidget):
             self.stat_labels["departments"].setText(str(len({course.department_id for course in my_courses})))
 
         if matched is None:
+            self._class_context = None
+            self._class_pairs = []
+            self.class_filters.set_records([])
             self._scheduled_items = []
             self._tick_next_class_timer()
             self._countdown_timer.start()
@@ -811,11 +834,13 @@ class OverviewPage(QWidget):
         scheduled_count = 0
         entries_today = []
         scheduled_items: list[dict] = []
+        my_pairs = []
         for plan in visible_plans:
             try:
                 entries = get_routine_entries(plan.id)
                 for e in entries:
                     if e.teacher_id == matched.id:
+                        my_pairs.append((plan,e))
                         scheduled_count += 1
                         off = offering_map.get(e.course_offering_id)
                         course = course_map.get(off.course_id) if off else None
@@ -851,27 +876,43 @@ class OverviewPage(QWidget):
             f"Offerings: {len(my_offerings)}  •  Weekly workload: {total_weekly} classes ({hrs_str} hrs/wk)  •  "
             f"Scheduled: {scheduled_count}"
         )
-        self._update_today_classes(
-            entries_today=entries_today,
-            courses=courses,
-            offerings=offerings,
-            rooms=rooms,
-            plans=plans,
-            departments=departments,
-        )
-        self._update_today_timeline(
-            entries_today=entries_today,
-            courses=courses,
-            offerings=offerings,
-            rooms=rooms,
-            departments=departments,
-        )
+        self._class_pairs = my_pairs
+        self._class_context = dict(courses=courses,offerings=offerings,rooms=rooms,plans=plans,departments=departments)
+        semester_map = {s.id:s for s in semesters}
+        class_records = []
+        for plan, entry in my_pairs:
+            offering = offering_map.get(entry.course_offering_id)
+            course = course_map.get(offering.course_id) if offering else None
+            semester = semester_map.get(plan.semester_id)
+            class_records.append({'id':entry.id,'department':course.department_id if course else plan.department_id,
+                'batch':semester.batch_id if semester else None, 'day':entry.day_of_week,
+                'type':course.course_category if course else 'Theory',
+                'search':[course.full_code if course else '',course.title if course else '',plan.name,entry.day_of_week]})
+        self.class_filters.set_records(class_records,scope_labels(departments,batches))
+        if self._class_filter_account != self.current_teacher.id:
+            self._class_filter_account = self.current_teacher.id
+            combo = self.class_filters.combos['day']
+            combo.setCurrentIndex(max(0,combo.findData(today_name)))
+        self._render_filtered_classes()
         self._update_pie_chart(
             departments=departments,
             courses=courses,
             offerings=my_offerings,
             subtitle=f"{matched.code}'s weekly classes by department",
         )
+
+    def _render_filtered_classes(self):
+        if self._class_context is None or self.current_teacher is None:
+            return
+        matches = self.class_filters.matching_ids()
+        pairs = [(plan,e) for plan,e in self._class_pairs if e.id in matches]
+        day = self.class_filters.combos['day'].currentData()
+        self.classes_title.setText("Today's Classes" if day==datetime.now().strftime('%A') else
+                                   f"{day}'s Classes" if day else 'My Classes')
+        empty = 'No matching records. Use Clear filters to reset.' if self.class_filters.records else 'No classes scheduled for your account.'
+        self._update_today_classes(entries_today=pairs,empty_message=empty,display_day=day or 'All days',**self._class_context)
+        context = {key:value for key,value in self._class_context.items() if key!='plans'}
+        self._update_today_timeline(entries_today=[(p,e) for p,e in pairs if e.day_of_week==datetime.now().strftime('%A')],**context)
 
     def _update_today_classes(
         self,
@@ -882,9 +923,10 @@ class OverviewPage(QWidget):
         plans: list,
         departments: list | None = None,
         empty_message: str | None = None,
+        display_day: str | None = None,
     ) -> None:
         today_name = datetime.now().strftime("%A")
-        self.today_day_badge.setText(today_name)
+        self.today_day_badge.setText(display_day or today_name)
 
         # Clear existing items (keep trailing stretch)
         while self.today_list_layout.count() > 1:
@@ -932,7 +974,7 @@ class OverviewPage(QWidget):
         room_map = {r.id: r for r in rooms}
         dept_map = {d.id: d for d in (departments or [])}
 
-        entries_today.sort(key=lambda pair: (pair[1].slot_number, pair[1].start_time))
+        entries_today.sort(key=lambda pair: (pair[1].day_of_week, pair[1].slot_number, pair[1].start_time))
 
         for plan, entry in entries_today:
             off = offering_map.get(entry.course_offering_id)
@@ -984,7 +1026,10 @@ class OverviewPage(QWidget):
             top_line.addWidget(slot_lbl)
 
             now_time = datetime.now().time()
-            if entry.start_time <= now_time < entry.end_time:
+            if entry.day_of_week != today_name:
+                live_pill = QLabel(entry.day_of_week)
+                live_pill.setStyleSheet('color: #A7B4C8; background: transparent; font-size: 12px;')
+            elif entry.start_time <= now_time < entry.end_time:
                 live_pill = QLabel('LIVE')
                 live_pill.setStyleSheet(
                     "background-color: #064e3b; color: #34d399;"

@@ -28,6 +28,8 @@ from PySide6.QtWidgets import (
 from routine_entry_service import get_current_slots
 from schedule_service import get_working_days
 from responsive_ui import prepare_page
+from filter_toolbar import FilterToolbar
+from filter_records import TYPE
 
 from styles import ACCENT, ACCENT_DIM, DANGER, SECONDARY, TABLE_STYLE, TEXT
 
@@ -36,8 +38,14 @@ MIME_TYPE = "application/x-routine-session"
 
 class DropTargetDelegate(QStyledItemDelegate):
     def paint(self, painter, option, index):
-        super().paint(painter, option, index)
         table = self.parent()
+        data = index.data(Qt.ItemDataRole.UserRole)
+        matches = table.parent_grid.filtered_entry_ids
+        painter.save()
+        if matches is not None and isinstance(data,dict) and data.get('is_occupied') and data.get('entry_id') not in matches:
+            painter.setOpacity(.22)
+        super().paint(painter, option, index)
+        painter.restore()
         if (index.row(), index.column()) in table.drop_cells:
             painter.save()
             color = QColor(ACCENT if table.drop_valid else DANGER)
@@ -78,6 +86,10 @@ class DragDropTableWidget(QTableWidget):
         self.setDragEnabled(True)
 
     def mousePressEvent(self, event):
+        if not self.parent_grid.editable:
+            self.drag_cell_data = None
+            self.drag_start_pos = None
+            return super().mousePressEvent(event)
         if event.button() == Qt.MouseButton.LeftButton:
             self.drag_start_pos = event.position().toPoint()
             row = self.rowAt(self.drag_start_pos.y())
@@ -93,6 +105,8 @@ class DragDropTableWidget(QTableWidget):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
+        if not self.parent_grid.editable:
+            return super().mouseMoveEvent(event)
         if not (event.buttons() & Qt.MouseButton.LeftButton):
             super().mouseMoveEvent(event)
             return
@@ -243,6 +257,8 @@ class DragDropTableWidget(QTableWidget):
             event.ignore()
 
     def _read_payload(self, mime):
+        if not self.parent_grid.editable:
+            raise ValueError('Published routines are locked. Return to Draft to edit.')
         if not mime.hasFormat(MIME_TYPE) or mime.data(MIME_TYPE).size() > 2048:
             raise ValueError("Drag a course from this routine's shelf or grid.")
         try:
@@ -321,6 +337,8 @@ class DragDropTableWidget(QTableWidget):
             self.clear_drop_feedback()
 
     def contextMenuEvent(self, event):
+        if not self.parent_grid.editable:
+            return
         pos = event.pos()
         row = self.rowAt(pos.y())
         col = self.columnAt(pos.x())
@@ -390,10 +408,20 @@ class RoutineGrid(QWidget):
         self.drop_handler = None
         self.drop_validator = None
         self.default_summary = ""
+        self.editable = True
+        self.filtered_entry_ids = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
+        self.filters = FilterToolbar((('teacher','Teacher','All teachers'),TYPE,
+                                       ('room','Room','All rooms')), placeholder='Search grid classes…')
+        self.filters.changed.connect(self.apply_filters)
+        layout.addWidget(self.filters)
+        scope_note = QLabel('View filters only · Re-Schedule All and PDF export use the full routine.')
+        scope_note.setWordWrap(True)
+        scope_note.setStyleSheet('color: #A7B4C8; font-size: 12px; background: transparent;')
+        layout.addWidget(scope_note)
 
         self.summary_label = QLabel()
         self.summary_label.setWordWrap(True)
@@ -470,10 +498,24 @@ class RoutineGrid(QWidget):
         self.summary_label.setText(self.default_summary)
 
     def handle_cell_clicked(self, row, column):
+        if not self.editable:
+            return
         if 0 <= row < len(self.working_days) and 0 <= column < len(self.slots):
             day = self.working_days[row]
             slot = self.slots[column]
             self.slot_clicked.emit(day, slot.number)
+
+    def set_editable(self, editable):
+        self.editable = editable
+        self.table.setDragEnabled(editable)
+        self.table.setAcceptDrops(editable)
+        self.table.viewport().setAcceptDrops(editable)
+
+    def apply_filters(self):
+        self.filtered_entry_ids = self.filters.matching_ids() if self.filters.is_active() else None
+        self.filters.set_result_count(len(self.filters.matching_ids()),len(self.filters.records),'occupied slots')
+        if hasattr(self,'table'):
+            self.table.viewport().update()
 
 
 def create_routine_grid() -> RoutineGrid:

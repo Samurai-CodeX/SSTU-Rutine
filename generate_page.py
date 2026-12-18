@@ -47,6 +47,8 @@ from room_service import get_rooms
 from semester_service import get_semesters
 from teacher_service import get_teachers
 from teacher_auth import AuthError
+from filter_toolbar import FilterToolbar
+from filter_records import TYPE, PLAN_FILTERS, admin_browsing, plan_records as plan_filter_records
 
 from routine_plan_service import (
     bind_routine_plan,
@@ -56,6 +58,7 @@ from routine_plan_service import (
     publish_routine_plan,
     return_routine_plan_to_draft,
     update_routine_plan,
+    get_plan_teacher_ids,
 )
 from routine_entry_service import (
     get_routine_entries,
@@ -376,6 +379,12 @@ class OfferingShelfWidget(QWidget):
         )
         h_layout.addWidget(hint)
         main_layout.addWidget(header_card)
+        self.editable = True
+        self.cards_by_id = {}
+        self.filters = FilterToolbar((('teacher','Teacher','All teachers'), TYPE,
+            ('placement','Placement status','All placements')), placeholder='Search course code or title…')
+        self.filters.changed.connect(self.apply_filters)
+        main_layout.addWidget(self.filters)
 
         # Scroll area for cards — no unnecessary horizontal scrolling
         self.scroll = QScrollArea()
@@ -408,6 +417,7 @@ class OfferingShelfWidget(QWidget):
         main_layout.addWidget(self.scroll, 1)
 
     def update_offerings(self, stats: list):
+        self.cards_by_id = {}
         # Clear existing cards
         while self.cards_layout.count():
             child = self.cards_layout.takeAt(0)
@@ -440,9 +450,24 @@ class OfferingShelfWidget(QWidget):
 
         for item in stats:
             card = DraggableOfferingCard(item, self.cards_container)
+            card.setEnabled(self.editable)
             card.drag_finished.connect(self.drag_finished.emit)
             prepare_page(card)
             self.cards_layout.addWidget(card)
+            self.cards_by_id[item['offering_id']] = card
+        records = [{'id': item['offering_id'], 'teacher': item['teacher_id'], 'type': item['course_category'],
+                    'placement': 'Pending' if item['scheduled_sessions']==0 else
+                        'Fully scheduled' if item['remaining_sessions']==0 else 'Partially scheduled',
+                    'search': [item['course_code'],item['course_full_code'],item['course_title'],item['short_name']]}
+                   for item in stats] if admin_browsing() else []
+        self.filters.set_records(records, {'teacher': {item['teacher_id']: f"{item['teacher_code']} — {item['teacher_name']}" for item in stats}})
+
+    def apply_filters(self):
+        matching = self.filters.matching_ids()
+        for key, card in self.cards_by_id.items():
+            card.setVisible(key in matching)
+        self.filters.set_result_count(len(matching),len(self.filters.records),'offerings')
+        self.cards_layout.invalidate()
 
 
 class GeneratePage(QWidget):
@@ -524,6 +549,9 @@ class GeneratePage(QWidget):
 
         form.addRow("", self.create_button)
         layout.addWidget(group)
+        self.plan_filters = FilterToolbar(PLAN_FILTERS, placeholder='Search routine title…')
+        self.plan_filters.changed.connect(self.apply_plan_filters)
+        layout.addWidget(self.plan_filters)
 
         self.plans_table = QTableWidget(0, 7)
         self.plans_table.setHorizontalHeaderLabels([
@@ -765,6 +793,8 @@ class GeneratePage(QWidget):
             batches = {item.id: item for item in get_batches()}
             semesters = {item.id: item for item in get_semesters()}
             plans = {item.id: item for item in get_routine_plans()}
+            teachers = get_teachers() if admin_browsing() else []
+            relations = get_plan_teacher_ids(plans) if admin_browsing() else {}
         except SQLAlchemyError as error:
             self.create_button.setEnabled(False)
             self.open_button.setEnabled(False)
@@ -783,6 +813,9 @@ class GeneratePage(QWidget):
         self.batch_records = batches
         self.semester_records = semesters
         self.plan_records = plans
+        filter_rows, filter_labels = plan_filter_records(list(plans.values()),list(departments.values()),
+            list(batches.values()),list(semesters.values()),teachers,relations)
+        self.plan_filters.set_records(filter_rows,filter_labels)
 
         previous_department = self.department_input.currentData()
         self.department_input.blockSignals(True)
@@ -837,8 +870,18 @@ class GeneratePage(QWidget):
             if plan.id == self.selected_plan_id:
                 self.plans_table.selectRow(row)
 
-        self.update_plan_actions()
+        self.apply_plan_filters()
         return True
+
+    def apply_plan_filters(self):
+        matching = self.plan_filters.matching_ids()
+        for row in range(self.plans_table.rowCount()):
+            item = self.plans_table.item(row,0)
+            self.plans_table.setRowHidden(row,item is None or item.data(Qt.ItemDataRole.UserRole) not in matching)
+        if self.plans_table.currentRow()>=0 and self.plans_table.isRowHidden(self.plans_table.currentRow()):
+            self.plans_table.clearSelection()
+            self.plans_table.setCurrentCell(-1,-1)
+        self.update_plan_actions()
 
     def update_plan_actions(self):
         row = self.plans_table.currentRow()
@@ -1186,6 +1229,8 @@ class GeneratePage(QWidget):
         )
 
         if plan is None or semester is None or batch is None:
+            self.grid.filters.set_records([])
+            self.shelf.update_offerings([])
             self.plan_heading.setText("No valid Batch routine is open.")
             self.selection_label.setText(
                 "Return to the list and open a routine."
@@ -1203,8 +1248,10 @@ class GeneratePage(QWidget):
             f"{semester_name(semester)}  •  Session: {plan.academic_session}"
         )
 
-        self.grid.setEnabled(is_draft)
-        self.shelf.setEnabled(is_draft)
+        self.grid.setEnabled(True)
+        self.shelf.setEnabled(True)
+        self.grid.set_editable(is_draft)
+        self.shelf.editable = is_draft
         self.auto_btn.setEnabled(is_draft)
         self.clear_btn.setEnabled(is_draft)
         self.builder_publish_btn.setEnabled(is_draft)
@@ -1305,6 +1352,8 @@ class GeneratePage(QWidget):
                     "course_code": course_code,
                     "short_name": short_name,
                     "teacher_code": teacher_code,
+                    "teacher_id": entry.teacher_id,
+                    "room_id": entry.room_id,
                     "room_name": room_text,
                     "category": "Lab" if is_lab else "Theory",
                     "consecutive": (
@@ -1316,6 +1365,21 @@ class GeneratePage(QWidget):
             row_idx = self.grid.working_days.index(entry.day_of_week)
             col_idx = columns[entry.slot_number]
             self.grid.table.setItem(row_idx, col_idx, item)
+
+        self.grid.filters.set_records([
+            {'id': e.id, 'teacher': e.teacher_id, 'room': e.room_id,
+             'type': courses[offerings[e.course_offering_id].course_id].course_category,
+             'search': [courses[offerings[e.course_offering_id].course_id].full_code,
+                        courses[offerings[e.course_offering_id].course_id].display_code,
+                        courses[offerings[e.course_offering_id].course_id].short_name,
+                        courses[offerings[e.course_offering_id].course_id].title,
+                        teachers[e.teacher_id].name if e.teacher_id in teachers else '',
+                        teachers[e.teacher_id].code if e.teacher_id in teachers else '',
+                        rooms[e.room_id].room_name if e.room_id in rooms else '',
+                        rooms[e.room_id].building_name if e.room_id in rooms else '']}
+            for e in entries if e.course_offering_id in offerings and offerings[e.course_offering_id].course_id in courses],
+            {'teacher': {t.id:f'{t.code} — {t.name}' for t in teachers.values()},
+             'room': {r.id:f'{r.building_name} — {r.room_name}' for r in rooms.values()}})
 
         total_sessions = sum(s["weekly_sessions"] for s in stats)
         placed_sessions = sum(s["scheduled_sessions"] for s in stats)

@@ -617,6 +617,8 @@ class DepartmentBatchSetupPage(QWidget):
 
     def load_all_data(self):
         self._guard = True
+        self.filter_dept_combo.blockSignals(True)
+        self.filter_batch_combo.blockSignals(True)
         try:
             departments = get_departments()
             batches = get_batches()
@@ -668,6 +670,8 @@ class DepartmentBatchSetupPage(QWidget):
 
         finally:
             self._guard = False
+            self.filter_dept_combo.blockSignals(False)
+            self.filter_batch_combo.blockSignals(False)
 
         self._populate_table()
         if hasattr(self, 'hierarchy'):
@@ -781,8 +785,10 @@ class DepartmentBatchSetupPage(QWidget):
             item = self.table.item(self.table.currentRow(), 0)
             selected = item.data(Qt.ItemDataRole.UserRole) if item else None
         scroll = self.table.verticalScrollBar().value()
-        filter_dept_id = self.filter_dept_combo.currentData()
-        filter_batch_id = self.filter_batch_combo.currentData()
+        # The shared hierarchy toolbar filters the complete model snapshot.
+        # Keep all detailed rows available so Clear never depends on rendered rows.
+        filter_dept_id = None if hasattr(self,'hierarchy') else self.filter_dept_combo.currentData()
+        filter_batch_id = None if hasattr(self,'hierarchy') else self.filter_batch_combo.currentData()
 
         if self.table_view_mode == 0:
             # COMBINED VIEW
@@ -952,6 +958,8 @@ class DepartmentBatchSetupPage(QWidget):
                     self.table.selectRow(row)
                     break
         self.table.verticalScrollBar().setValue(scroll)
+        if hasattr(self,'hierarchy'):
+            self.hierarchy.apply_filter()
 
     # ──────────────────────────────────────────────────────────────────────────
     # Edit / Delete Selected

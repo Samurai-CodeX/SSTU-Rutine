@@ -154,6 +154,35 @@ class TestWorkingDays(IsolatedDBTestCase):
         )
         self.assertEqual(json.loads(process.stdout), ["Friday", "Saturday"])
 
+    def test_day_colors_follow_mouse_keyboard_reset_and_saved_selection(self):
+        page, _ = self.page()
+
+        def assert_color(day, working):
+            self.settle()
+            button = page.day_buttons[day]
+            color = button.grab().toImage().pixelColor(button.width()//2, 5)
+            self.assertEqual(button.isChecked(),working)
+            self.assertEqual(color.green() > color.red(),working, f'{day}: {color.name()}')
+            self.assertEqual(button.icon().isNull(),not working)
+
+        assert_color('Sunday',True)
+        assert_color('Friday',False)
+        QTest.mouseClick(page.day_buttons['Friday'],Qt.MouseButton.LeftButton)
+        assert_color('Friday',True)
+        page.day_buttons['Friday'].setFocus()
+        QTest.keyClick(page.day_buttons['Friday'],Qt.Key.Key_Space)
+        assert_color('Friday',False)
+        page.day_buttons['Sunday'].click()
+        assert_color('Sunday',False)
+        page.reset_button.click()
+        assert_color('Sunday',True)
+        self.select(page,['Friday','Saturday'])
+        page.save_button.click()
+        page.load_saved_settings()
+        assert_color('Friday',True)
+        assert_color('Saturday',True)
+        assert_color('Sunday',False)
+
     def test_invalid_days_and_permissions_do_not_write(self):
         schedule.save_schedule_settings(**TIMING, working_days=["Saturday"])
         for invalid in ([], ["Fri"], [0], ["Sunday", "Invalid"]):

@@ -117,6 +117,21 @@ def get_routine_plans():
         return list(session.scalars(statement).all())
 
 
+def get_plan_teacher_ids(plan_ids):
+    """Bulk, distinct relationships for admin browse filters (never export scope)."""
+    require_admin()
+    ids = list(plan_ids)
+    if not ids:
+        return {}
+    with SessionLocal() as session:
+        rows = session.execute(select(RoutineEntry.routine_plan_id, RoutineEntry.teacher_id)
+                               .where(RoutineEntry.routine_plan_id.in_(ids)).distinct()).all()
+        result = {}
+        for plan_id, teacher_id in rows:
+            result.setdefault(plan_id, set()).add(teacher_id)
+        return result
+
+
 def bind_routine_plan(plan_id, semester_id):
     """Assign a fixed Semester to an old empty Draft routine."""
 

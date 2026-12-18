@@ -37,6 +37,7 @@ from styles import (
     TITLE_STYLE,
     SECTION_TITLE_STYLE,
     DAY_BUTTON_STYLE,
+    SUCCESS_TEXT,
 )
 from teacher_auth import AuthError, ROLE_ADMIN, get_active_account
 
@@ -425,7 +426,7 @@ class ScheduleSettingsPage(QWidget):
         self.update_preview()
 
     def _day_toggled(self, button, checked):
-        button.setIcon(outline_icon('check') if checked else QIcon())
+        button.setIcon(outline_icon('check', SUCCESS_TEXT) if checked else QIcon())
         self.handle_input_change()
 
     def _can_edit(self):

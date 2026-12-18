@@ -11,6 +11,8 @@ from styles import (
     PRIMARY_BUTTON_STYLE, SECONDARY_BUTTON_STYLE, SECONDARY, TEXT,
 )
 from ui_components import action_button, badge, icon_button, outline_icon
+from filter_toolbar import FilterToolbar
+from filter_records import DEPARTMENT, BATCH, SEMESTER, structure_records
 
 
 SURFACE = '#172A40'
@@ -19,9 +21,8 @@ EDGE = '#3D556E'
 SEGMENTED_STYLE = f'''
 QTabBar {{ background: transparent; }}
 QTabBar::tab {{ background: {INSET}; color: {TEXT}; border: 1px solid {EDGE};
-    padding: 8px 18px; font-size: 16px; margin: 0; }}
-QTabBar::tab:first {{ border-top-left-radius: 8px; border-bottom-left-radius: 8px; }}
-QTabBar::tab:last {{ border-top-right-radius: 8px; border-bottom-right-radius: 8px; }}
+    border-radius: 8px; padding: 8px 18px; font-size: 16px; margin: 0 8px 0 0; }}
+QTabBar::tab:last {{ margin-right: 0; }}
 QTabBar::tab:selected {{ background: {ACCENT}; border-color: {ACCENT}; font-weight: 600; }}
 QTabBar::tab:hover:!selected {{ background: #233750; }}
 QTabBar::tab:focus {{ border-color: {TEXT}; }}
@@ -176,12 +177,16 @@ class AcademicHierarchy(QWidget):
         self.detailed_button.setToolTip('Open the detailed academic data table')
         view_row.addWidget(self.detailed_button)
         layout.addLayout(view_row)
-        toolbar = ResponsiveRow()
-        self.search = QLineEdit()
-        self.search.setPlaceholderText('Search department, batch or semester…')
-        self.search.setAccessibleName('Search academic structure')
-        self.search.addAction(outline_icon('search'),QLineEdit.ActionPosition.LeadingPosition)
-        page.filter_dept_combo.setAccessibleName('Filter academic structure by department')
+        page.filter_dept_combo.currentIndexChanged.disconnect()
+        page.filter_batch_combo.currentIndexChanged.disconnect()
+        self.filters = FilterToolbar(placeholder='Search department, batch or semester…')
+        self.filters.add_filter(*DEPARTMENT, combo=page.filter_dept_combo)
+        self.filters.add_filter(*BATCH, combo=page.filter_batch_combo)
+        self.filters.add_filter(*SEMESTER)
+        self.filters.add_filter('session','Session','All sessions',('department','batch'))
+        self.filters.add_filter('year','Academic year','All years',('department','batch'))
+        self.search = self.filters.search
+        layout.addWidget(self.filters)
         self.add_department = action_button('+ Department', primary=True)
         self.search.setStyleSheet(f'font-size: 16px; background: {INSET}; border: 1px solid {EDGE}; border-radius: 8px; padding: 9px 12px;')
         self.search.setMinimumHeight(42)
@@ -189,18 +194,7 @@ class AcademicHierarchy(QWidget):
         self.add_department.setStyleSheet(PRIMARY_BUTTON_STYLE.replace('font-size: 13px','font-size: 16px'))
         self.add_department.setMinimumHeight(42)
         self.add_department.clicked.connect(lambda:self.open_editor('department'))
-        toolbar.addWidget(self.search,5)
-        filters = ResponsiveRow(breakpoint=0)
-        filters.setSpacing(18)
-        filters.addWidget(page.filter_dept_combo)
-        # The growing spacer positions Add at the right while the search and
-        # filter keep the reference's compact proportions on wider windows.
-        self.toolbar_space = QWidget()
-        self.toolbar_space.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Preferred)
-        filters.addWidget(self.toolbar_space,1)
-        filters.addWidget(self.add_department)
-        toolbar.addLayout(filters,5)
-        layout.addLayout(toolbar)
+        layout.addWidget(self.add_department,0,Qt.AlignmentFlag.AlignRight)
         section = QHBoxLayout()
         section_icon = row_icon('department',28)
         section.addWidget(section_icon)
@@ -325,10 +319,9 @@ class AcademicHierarchy(QWidget):
         page.stats_badge.setStyleSheet(f'font-size: 16px; color: {SECONDARY}; background: transparent;')
         page.stats_badge.show()
         for label in detailed_table.findChildren(QLabel):
-            if label.text() == 'Dept:':
+            if label.text() in ('Dept:','Batch:'):
                 label.hide()
-        self.search.textChanged.connect(self.apply_filter)
-        page.filter_dept_combo.currentIndexChanged.connect(self.apply_filter)
+        self.filters.changed.connect(self.apply_filter)
         self.tabs.currentChanged.connect(self.set_view)
         for button in (page.cancel_sem_btn,page.cancel_batch_btn,page.cancel_dept_btn):
             button.clicked.connect(self.close_editor)
@@ -370,7 +363,8 @@ class AcademicHierarchy(QWidget):
             row.identity.addWidget(vertical_divider())
             row.identity.addWidget(row.heading)
             group = [batch for batch in batches.values() if batch.department_id==dept.id]
-            row.identity.addWidget(structure_badge(f'{len(group)} batch' + ('es' if len(group)!=1 else '')))
+            row.batch_count = structure_badge(f'{len(group)} batch' + ('es' if len(group)!=1 else ''))
+            row.identity.addWidget(row.batch_count)
             row.identity.addStretch(1)
             department_actions = QHBoxLayout()
             add = action_button('+ Batch',primary=True)
@@ -400,8 +394,11 @@ class AcademicHierarchy(QWidget):
                 metadata.addLayout(session_row,1)
                 terms = [sem for sem in semesters.values() if sem.batch_id==batch.id]
                 chips = ResponsiveRow(breakpoint=0)
+                child.term_chips = {}
                 for sem in terms:
-                    chips.addWidget(structure_badge(self.semester_code(sem),semester=True))
+                    chip = structure_badge(self.semester_code(sem),semester=True)
+                    chips.addWidget(chip)
+                    child.term_chips[sem.id] = chip
                 term_group = QHBoxLayout()
                 term_label = QLabel('Semesters:')
                 term_label.setStyleSheet(f'font-size: 15px; color: {SECONDARY}; background: transparent;')
@@ -415,8 +412,10 @@ class AcademicHierarchy(QWidget):
                 child.header_layout.setStretch(0,0)
                 child.header_layout.addLayout(metadata,1)
                 child.header_layout.addLayout(actions)
+                child.term_rows = {}
                 for sem in terms:
-                    term_row = ResponsiveRow()
+                    term_cell = QWidget()
+                    term_row = ResponsiveRow(term_cell)
                     label = WrappingLabel(f'{self.semester_code(sem)}  ·  {sem.name}')
                     label.setStyleSheet(DESCRIPTION_STYLE)
                     term_row.addWidget(label,1)
@@ -425,7 +424,8 @@ class AcademicHierarchy(QWidget):
                     term_actions.addWidget(icon_button('edit','Edit semester',lambda _=False,key=sem.id:self.open_editor('semester',key)))
                     term_actions.addWidget(icon_button('trash','Delete semester',lambda _=False,key=sem.id:self.page.delete_context('semester',key)))
                     term_row.addLayout(term_actions)
-                    child.body_layout.addLayout(term_row)
+                    child.body_layout.addWidget(term_cell)
+                    child.term_rows[sem.id] = term_cell
                 add_sem = action_button('+ Semester','plus')
                 add_sem.clicked.connect(lambda _=False,key=batch.id:self.open_editor('semester',parent_id=key))
                 child.body_layout.addWidget(add_sem,0,Qt.AlignmentFlag.AlignLeft)
@@ -440,6 +440,8 @@ class AcademicHierarchy(QWidget):
         if active:
             self._place_editor(*active)
         self.list_layout.addStretch()
+        records, labels = structure_records(list(departments.values()), list(batches.values()), list(semesters.values()))
+        self.filters.set_records(records, labels)
         prepare_page(self)
         self.apply_filter()
 
@@ -454,36 +456,54 @@ class AcademicHierarchy(QWidget):
         # once the existing refresh guard releases, with the rebuilt rows.
         if self.page._guard:
             return
-        query = self.search.text().strip().casefold()
-        department_id = self.page.filter_dept_combo.currentData()
+        records = self.filters.matching_records()
+        departments = {r['department'] for r in records}
+        batches = {r['batch'] for r in records}
+        semesters = {r['semester'] for r in records}
+        active = self.filters.is_active()
         mode = self.tabs.currentIndex()
         visible = 0
         for key,row in self.department_rows.items():
-            dept = self.page.department_records[key]
-            dept_match = not query or query in f'{dept.code} {dept.name}'.casefold()
             matches = 0
             for batch_id,child in row.batches.items():
-                batch = self.page.batch_records[batch_id]
-                terms = [sem for sem in self.page.semester_records.values() if sem.batch_id==batch_id]
-                search_text = f'{batch.name} {batch.admission_year} {batch.session_start_year} ' + ' '.join(f'{self.semester_code(s)} {s.name}' for s in terms)
-                match = dept_match or query in search_text.casefold()
+                match = batch_id in batches
                 child.setVisible(match)
-                child.force_expanded(bool(query and match) or mode==2)
+                child.force_expanded(bool(active and match) or mode==2)
+                for sem_id, term in getattr(child,'term_rows',{}).items():
+                    term.setVisible(sem_id in semesters)
+                for sem_id, chip in child.term_chips.items():
+                    chip.setVisible(sem_id in semesters)
                 matches += int(match)
-            show = (department_id is None or key==department_id) and (dept_match or matches>0)
-            if mode in (1,2) and not matches and query:
-                show = False
+            show = key in departments
             row.setVisible(show)
-            row.force_expanded(bool(query and matches) or mode in (1,2))
+            row.force_expanded(bool(active and matches) or mode in (1,2))
+            row.batch_count.setText(f'{matches} of {len(row.batches)} batches' if active else
+                                    f'{len(row.batches)} batch' + ('es' if len(row.batches)!=1 else ''))
             visible += int(show)
         empty = visible==0 and mode!=3
         self.empty.setVisible(empty)
         self.empty_add.setVisible(not self.page.department_records)
-        self.empty_text.setText('No departments yet. Add a department to start your academic structure.' if not self.page.department_records else 'No matching academic records. Try another search, department or view.')
-        if mode==3:
-            for table_row in range(self.page.table.rowCount()):
-                text = ' '.join(self.page.table.item(table_row,col).text() for col in range(self.page.table.columnCount()) if self.page.table.item(table_row,col))
-                self.page.table.setRowHidden(table_row,bool(query and query not in text.casefold()))
+        self.empty_text.setText('No departments yet. Add a department to start your academic structure.' if not self.page.department_records else 'No matching records. Use Clear filters to reset.')
+        for table_row in range(self.page.table.rowCount()):
+            item = self.page.table.item(table_row,0)
+            data = item.data(Qt.ItemDataRole.UserRole) if item else None
+            match = data is not None and any(
+                r['department']==data.get('dept_id') and
+                (data.get('batch_id') is None or r['batch']==data['batch_id']) and
+                (data.get('sem_id') is None or r['semester']==data['sem_id']) for r in records)
+            self.page.table.setRowHidden(table_row,not match)
+        if mode in (1,2):
+            dimension = 'batch' if mode==1 else 'semester'
+            selected = {r[dimension] for r in records if r[dimension] is not None}
+            total = {r[dimension] for r in self.filters.records if r[dimension] is not None}
+            self.filters.set_result_count(len(selected),len(total),'batches' if mode==1 else 'semesters')
+        elif mode==3:
+            self.filters.set_result_count(sum(not self.page.table.isRowHidden(i) for i in range(self.page.table.rowCount())),
+                                          self.page.table.rowCount(),'records')
+        else:
+            self.filters.set_result_count(visible,len({r['department'] for r in self.filters.records}),'departments')
+        if mode!=3:
+            self.filters.empty.hide()  # The hierarchy's contextual empty card provides this message.
 
     def department_menu(self, key):
         menu = QMenu(self)

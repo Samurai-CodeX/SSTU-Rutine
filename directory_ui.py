@@ -12,6 +12,9 @@ from styles import (
     SECTION_TITLE_STYLE, TEXT,
 )
 from ui_components import action_button, icon_button, outline_icon
+from filter_toolbar import FilterToolbar
+from filter_records import DIRECTORY_FILTERS, catalog_records
+from department_service import get_departments
 
 
 class DirectoryDelegate(QStyledItemDelegate):
@@ -94,27 +97,15 @@ class DirectoryController(QWidget):
             old = root.takeAt(1).widget()
             old.hide()
         root.insertWidget(1, intro)
-        toolbar = ResponsiveRow()
-        self.search = QLineEdit()
-        self.search.setPlaceholderText(f'Search {kind.lower()}s…')
-        self.search.setAccessibleName(f'Search {kind.lower()}s')
-        self.search.addAction(outline_icon('search'), QLineEdit.ActionPosition.LeadingPosition)
-        self.filter = QComboBox()
-        self.filter.setAccessibleName('Filter by department')
-        self.filter.addItem('All departments', None)
+        self.filters = FilterToolbar(DIRECTORY_FILTERS[kind], placeholder=f'Search {kind.lower()}s…')
+        self.search = self.filters.search
+        self.filter = self.filters.combos['department']
         self.add_button = action_button(f'+ {kind}', primary=True)
         self.add_button.clicked.connect(self.add)
-        toolbar.addWidget(self.search, 1)
-        toolbar.addWidget(self.filter)
-        toolbar.addWidget(self.add_button)
-        root.insertLayout(2, toolbar)
-        self.empty = QLabel()
-        self.empty.setWordWrap(True)
-        self.empty.setStyleSheet(DESCRIPTION_STYLE)
-        root.addWidget(self.empty)
-        self.count = QLabel()
-        self.count.setStyleSheet(DESCRIPTION_STYLE)
-        root.addWidget(self.count)
+        root.insertWidget(2, self.filters)
+        root.insertWidget(3, self.add_button, 0, Qt.AlignmentFlag.AlignRight)
+        self.empty = self.filters.empty
+        self.count = self.filters.summary
         self.dialog = ResponsiveDialog(page)
         self.dialog.scroll_body = False
         self.dialog.setWindowModality(Qt.WindowModality.WindowModal)
@@ -142,8 +133,7 @@ class DirectoryController(QWidget):
         page.edit_button.clicked.connect(self.edit_selected)
         table.doubleClicked.connect(self.edit_selected)
         table.itemSelectionChanged.connect(self._actions)
-        self.search.textChanged.connect(self.apply_filter)
-        self.filter.currentIndexChanged.connect(self.apply_filter)
+        self.filters.changed.connect(self.apply_filter)
         table.setProperty('directory', True)
         table.setItemDelegate(DirectoryDelegate(kind,name_column,category_column,table))
         table.setShowGrid(False)
@@ -198,15 +188,14 @@ class DirectoryController(QWidget):
 
     def refresh(self):
         selection = getattr(self, '_reload_selection', self.selected_id())
-        previous = self.filter.currentData()
-        self.filter.blockSignals(True)
-        self.filter.clear()
-        self.filter.addItem('All departments', None)
-        values = sorted({self.table.item(r,1).text() for r in range(self.table.rowCount()) if self.table.item(r,1)})
-        for value in values:
-            self.filter.addItem(value, value)
-        self.filter.setCurrentIndex(max(0,self.filter.findData(previous)))
-        self.filter.blockSignals(False)
+        records = getattr(self.page, f'{self.kind.lower()}_records').values()
+        references = {plural: list(getattr(self.page, f'{singular}_records', {}).values())
+                      for plural, singular in (('departments','department'), ('batches','batch'),
+                                               ('semesters','semester'), ('courses','course'), ('teachers','teacher'))}
+        if not references['departments']:
+            references['departments'] = get_departments()
+        rows, labels = catalog_records(self.kind, records, **references)
+        self.filters.set_records(rows, labels)
         if self.table.columnCount() == self._data_columns:
             self.table.insertColumn(self._data_columns)
         self.table.setHorizontalHeaderItem(self._data_columns, QTableWidgetItem('Actions'))
@@ -272,18 +261,16 @@ class DirectoryController(QWidget):
         menu.deleteLater()
 
     def apply_filter(self, *_):
-        query = self.search.text().strip().casefold()
-        department = self.filter.currentData()
+        matching = self.filters.matching_ids()
         visible = 0
         for row in range(self.table.rowCount()):
-            values = [self.table.item(row,col).text() if self.table.item(row,col) else '' for col in range(self._data_columns)]
-            match = (not query or query in ' '.join(values).casefold()) and (department is None or values[1] == department)
+            item = self.table.item(row,0)
+            match = item is not None and int(item.text()) in matching
             self.table.setRowHidden(row,not match)
             visible += int(match)
-        total = self.table.rowCount()
-        self.count.setText(f'{visible} of {total} {self.kind.lower()}{"s" if total != 1 else ""}')
-        self.empty.setText(f'No {self.kind.lower()}s yet. Use + {self.kind} to add the first record.' if total==0 else 'No records match this search. Try another search or department.')
-        self.empty.setVisible(visible==0)
+        self.filters.set_result_count(visible, len(self.filters.records), f'{self.kind.lower()}s')
+        if self.table.currentRow() >= 0 and self.table.isRowHidden(self.table.currentRow()):
+            self.table.clearSelection()
         self._actions()
 
     def _actions(self):
