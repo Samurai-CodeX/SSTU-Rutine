@@ -1,5 +1,17 @@
 """SSTU Prohor's shared, flat Expandable List design system (logical pixels)."""
 import re
+from PySide6.QtGui import QColor, QFontDatabase
+
+
+def installed_monospace_family():
+    """Choose an installed font without triggering Qt's missing-family aliases."""
+    families = QFontDatabase.families()
+    available = {family.casefold(): family for family in families}
+    for preferred in ('Menlo', 'Cascadia Mono', 'Consolas', 'DejaVu Sans Mono',
+                      'Liberation Mono', 'Courier New'):
+        if preferred.casefold() in available:
+            return available[preferred.casefold()]
+    return next((family for family in families if QFontDatabase.isFixedPitch(family)),None)
 
 BG_BASE = '#0D172A'
 BG_SIDEBAR = '#080F1E'
@@ -32,6 +44,18 @@ QLineEdit, QComboBox, QAbstractSpinBox {{
     selection-background-color: {ACCENT_DIM};
 }}
 QLineEdit:focus, QComboBox:focus, QAbstractSpinBox:focus {{ border-color: {ACCENT}; }}
+QAbstractSpinBox {{ padding-right: 38px; }}
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {{
+    subcontrol-origin: border; width: 30px; background: {BG_INSET};
+    border: none; border-left: 1px solid {BORDER}; margin-right: 1px;
+}}
+QAbstractSpinBox::up-button {{ subcontrol-position: top right;
+    border-top-right-radius: 7px; border-bottom: 1px solid {BORDER}; margin-top: 1px; }}
+QAbstractSpinBox::down-button {{ subcontrol-position: bottom right;
+    border-bottom-right-radius: 7px; margin-bottom: 1px; }}
+QAbstractSpinBox::up-button:hover:enabled, QAbstractSpinBox::down-button:hover:enabled {{ background: {BG_CARD}; }}
+QAbstractSpinBox::up-button:pressed, QAbstractSpinBox::down-button:pressed {{ background: {ACCENT_DIM}; }}
+QAbstractSpinBox::up-arrow, QAbstractSpinBox::down-arrow {{ width: 16px; height: 10px; }}
 QLineEdit QToolButton {{ padding: 0; min-height: 0; min-width: 0; border: none; background: transparent; }}
 QComboBox::drop-down {{ border: none; width: 24px; }}
 QComboBox QAbstractItemView {{ background: {BG_CARD}; color: {TEXT}; selection-background-color: {ACCENT_DIM}; padding: 6px; }}
@@ -141,9 +165,161 @@ _LEGACY_COLORS = {
     '#94a3b8': SECONDARY, '#64748b': MUTED, '#475569': MUTED,
 }
 
+# The original navy/indigo palette remains the canonical source for existing
+# components. Light colors are resolved at display time, without changing data.
+LIGHT = {
+    'base': '#F3F8F5', 'sidebar': '#E4EFE8', 'card': '#FFFFFF', 'inset': '#EDF4EF',
+    'border': '#B8CDC0', 'accent': '#016837', 'accent_hover': '#00512A',
+    'accent_dim': '#DDEFE3', 'text': '#172E23', 'secondary': '#486357',
+    'muted': '#586F62', 'danger': '#B52D43', 'danger_dim': '#FCE9ED',
+    'success': '#087B46', 'success_dim': '#E0F2E6', 'success_text': '#12643A',
+}
+DEFAULT_THEME = 'light'
+_active_theme = DEFAULT_THEME
+
+
+def theme_name():
+    return _active_theme
+
+
+def set_theme_name(name):
+    global _active_theme
+    if name not in ('dark','light'):
+        raise ValueError('Choose dark or light mode.')
+    _active_theme = name
+
+
+def _canonical(value):
+    value = value.lower()
+    return _LEGACY_COLORS.get(value,value).lower()
+
+
+def solid_accent(background):
+    if not background or not QColor(background).isValid():
+        return False
+    value = _canonical(background)
+    if value in (ACCENT.lower(),ACCENT_HOVER.lower()):
+        return True
+    color = QColor(value)
+    return color.saturationF() > .35 and color.lightnessF() > .34 and color.lightnessF() < .7
+
+
+def theme_color(value, role='text', *, on_accent=False):
+    """Resolve a source color by its UI role; images and PDFs do not use this."""
+    if _active_theme == 'dark':
+        return value
+    source = QColor(value)
+    if not source.isValid():
+        return value
+    key = _canonical(source.name())
+    semantic = {
+        BG_BASE.lower():'base',BG_SIDEBAR.lower():'sidebar',BG_CARD.lower():'card',
+        BG_INSET.lower():'inset',BORDER.lower():'border',ACCENT.lower():'accent',
+        ACCENT_HOVER.lower():'accent_hover',ACCENT_DIM.lower():'accent_dim',
+        TEXT.lower():'text',SECONDARY.lower():'secondary',MUTED.lower():'muted',
+        DANGER.lower():'danger',DANGER_DIM.lower():'danger_dim',SUCCESS.lower():'success',
+        SUCCESS_DIM.lower():'success_dim',SUCCESS_TEXT.lower():'success_text',
+        '#14283d':'card','#172a40':'card','#112438':'inset','#122438':'inset',
+        '#36536b':'border','#3d556e':'border','#c4d8f3':'secondary','#c2d1e5':'secondary',
+    }
+    if on_accent and role in ('text','icon'):
+        return '#FFFFFF'
+    if key in semantic:
+        token = semantic[key]
+        # A muted dark border used as text needs a readable foreground.
+        if role in ('text','icon') and token in ('base','sidebar','card','inset','border'):
+            return LIGHT['secondary']
+        return LIGHT[token]
+    color = QColor(key)
+    hue = color.hsvHue()
+    saturation = color.hsvSaturationF()
+    if role == 'surface':
+        if saturation < .18 or hue < 0:
+            return LIGHT['card'] if color.lightnessF() > .6 else LIGHT['inset']
+        if hue < 15 or hue >= 330:
+            return LIGHT['danger_dim']
+        if hue < 65:
+            return '#FFF2D9'
+        if hue < 170:
+            return LIGHT['success_dim']
+        if hue < 235:
+            return '#E4F0F7'
+        return '#EDE9F5'
+    if role == 'strong':
+        if 65 <= hue < 170:
+            return LIGHT['accent']
+        if 170 <= hue < 235:
+            return '#246E99'
+        if 235 <= hue < 330:
+            return '#705294'
+        if hue < 15 or hue >= 330:
+            return LIGHT['danger']
+        return '#8B590C'
+    if role == 'border':
+        if saturation < .35 or color.lightnessF() < .3:
+            return LIGHT['border']
+        if hue < 15 or hue >= 330:
+            return '#C67586'
+        if hue < 65:
+            return '#BE994E'
+        if hue < 170:
+            return '#6AA886'
+        if hue < 235:
+            return '#7CA7BF'
+        return '#A597C0'
+    if saturation < .26 or color.lightnessF() < .25:
+        return LIGHT['text'] if color.lightnessF() > .75 else LIGHT['secondary']
+    if hue < 15 or hue >= 330:
+        return LIGHT['danger']
+    if hue < 65:
+        return '#885B10'
+    if hue < 170:
+        return LIGHT['success_text']
+    if hue < 235:
+        return '#236482'
+    return '#655083'
+
+
+def themed_color(value, role='text', *, on_accent=False):
+    source = QColor(value)
+    result = QColor(theme_color(source.name(),role,on_accent=on_accent))
+    result.setAlpha(source.alpha())
+    return result
+
+
+def _light_declarations(body):
+    match = re.search(r'(?:^|;)\s*background(?:-color)?\s*:\s*(#[0-9a-fA-F]{6})',body)
+    strong = bool(match and solid_accent(match[1]))
+    def declaration(match):
+        name, value = match[1], match[2]
+        key = name.strip().lower()
+        role = ('strong' if strong else 'surface') if 'background' in key else 'border' if 'border' in key or key=='gridline-color' else 'text'
+        # Selection is always a light tint, even within a solid primary control.
+        if key == 'selection-background-color':
+            role = 'surface'
+        converted = re.sub(r'#[0-9a-fA-F]{6}',lambda m:theme_color(m[0],role,
+                           on_accent=strong and key=='color'),value)
+        return name + ':' + converted
+    rendered = re.sub(r'([\w-]+)\s*:([^;{}]+)',declaration,body)
+    # State rules often inherit their foreground from the unselected base rule.
+    if strong and not re.search(r'(?:^|;)\s*color\s*:',body):
+        rendered = rendered.rstrip().rstrip(';') + '; color: #FFFFFF; '
+    return rendered
+
+
+def light_stylesheet(style):
+    if '{' not in style:
+        return _light_declarations(style)
+    return re.sub(r'\{([^{}]*)\}',lambda m:'{'+_light_declarations(m[1])+'}',style)
+
 
 def theme_stylesheet(style, *, max_font_size=28, max_radius=12):
     """Resolve retained component styles through the same palette and type scale."""
+    if 'QAbstractSpinBox' in style:
+        from config import ASSETS_DIR
+        for direction in ('up','down'):
+            path = (ASSETS_DIR / f'spin-{direction}-{_active_theme}.svg').as_posix().replace('"', '\\"')
+            style += f'\nQAbstractSpinBox::{direction}-arrow {{ image: url("{path}"); }}'
     style = re.sub(r'qlineargradient\([^)]*\)', BG_CARD, style, flags=re.S)
     style = re.sub(r'#[0-9a-fA-F]{6}', lambda m: _LEGACY_COLORS.get(m[0].lower(), m[0]), style)
     style = re.sub(r'font-size:\s*(\d+(?:\.\d+)?)px',
@@ -153,4 +329,6 @@ def theme_stylesheet(style, *, max_font_size=28, max_radius=12):
     style = re.sub(r'border-radius:\s*(\d+)px',lambda m:f'border-radius: {min(max_radius,int(m[1]))}px',style)
     if 'QPushButton' in style and 'QPushButton:focus' not in style:
         style += f'\nQPushButton:focus {{ border: 1px solid {ACCENT}; }}'
+    if _active_theme == 'light':
+        style = light_stylesheet(style)
     return style

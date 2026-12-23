@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+from styles import themed_color, installed_monospace_family
 from PySide6.QtCharts import QChart, QChartView, QPieSeries, QPieSlice
 from PySide6.QtCore import (
     QEasingCurve,
@@ -11,7 +12,7 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import (
     QFrame,
     QGraphicsDropShadowEffect,
@@ -25,7 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from schedule_service import get_working_days
-from ui_components import AppButton as QPushButton, outline_icon
+from ui_components import AppButton as QPushButton, outline_icon, IconLabel
 from sqlalchemy.exc import SQLAlchemyError
 
 from responsive_ui import (
@@ -255,8 +256,7 @@ class OverviewPage(QWidget):
             c_layout.setSpacing(4)
 
             top = QHBoxLayout()
-            ic = QLabel()
-            ic.setPixmap(outline_icon({"departments":"department","teachers":"users","courses":"course","routines":"calendar"}[key]).pixmap(20,20))
+            ic = IconLabel({"departments":"department","teachers":"users","courses":"course","routines":"calendar"}[key],20)
             ic.setStyleSheet("font-size: 20px; background: transparent; border: none;")
             top.addWidget(ic)
             top.addStretch()
@@ -369,21 +369,25 @@ class OverviewPage(QWidget):
         nc_right = QVBoxLayout()
         nc_right.setSpacing(4)
         nc_right.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        clock_font = QFont()
+        family = installed_monospace_family()
+        if family:
+            clock_font.setFamily(family)
 
         self.live_clock_lbl = QLabel("🕒 --:--:--")
+        self.live_clock_lbl.setFont(clock_font)
         self.live_clock_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
         self.live_clock_lbl.setStyleSheet(
             "color: #94a3b8; font-size: 11px; font-weight: 600;"
-            " font-family: 'SF Mono', 'Menlo', 'Consolas', monospace;"
             " background: transparent; border: none;"
         )
         nc_right.addWidget(self.live_clock_lbl)
 
         self.next_timer_lbl = QLabel("--:--:--")
+        self.next_timer_lbl.setFont(clock_font)
         self.next_timer_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
         self.next_timer_lbl.setStyleSheet(
             "color: #e0e7ff; font-size: 26px; font-weight: bold;"
-            " font-family: 'SF Mono', 'Menlo', 'Consolas', monospace;"
             " background: transparent; border: none;"
         )
         nc_right.addWidget(self.next_timer_lbl)
@@ -496,7 +500,7 @@ class OverviewPage(QWidget):
         self.pie_chart.setPlotAreaBackgroundVisible(False)
         self.pie_chart.setAnimationOptions(QChart.AnimationOption.SeriesAnimations)
         self.pie_chart.legend().setAlignment(Qt.AlignmentFlag.AlignBottom)
-        self.pie_chart.legend().setLabelColor(QColor("#cbd5e1"))
+        self.pie_chart.legend().setLabelColor(themed_color("#cbd5e1"))
         self.pie_chart.setMargins(QMargins(0, 0, 0, 0))
         if self.pie_chart.layout() is not None:
             self.pie_chart.layout().setContentsMargins(0, 0, 0, 0)
@@ -643,8 +647,7 @@ class OverviewPage(QWidget):
             t_inner.setSpacing(6)
 
             top_r = QHBoxLayout()
-            ic_pill = QLabel()
-            ic_pill.setPixmap(outline_icon({1:"database",2:"calendar",3:"file",4:"user"}[page_idx]).pixmap(20,20))
+            ic_pill = IconLabel({1:"database",2:"calendar",3:"file",4:"user"}[page_idx],20)
             ic_pill.setFixedSize(32, 32)
             ic_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
             ic_pill.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -754,11 +757,14 @@ class OverviewPage(QWidget):
         except SQLAlchemyError:
             return
 
-        # Teacher dashboards must use Published plans only.
+        # Teacher dashboards show Published current schedules. Departments that
+        # never configured running batches retain the existing published scope.
+        from routine_conflicts import get_resource_plan_ids
+        active_ids = get_resource_plan_ids()
         visible_plans = (
             plans
             if self.current_teacher.role == ROLE_ADMIN
-            else [p for p in plans if p.status == "Published"]
+            else [p for p in plans if p.status == "Published" and p.id in active_ids]
         )
 
         if is_admin:
@@ -865,7 +871,8 @@ class OverviewPage(QWidget):
                         })
                         if e.day_of_week == today_name:
                             entries_today.append((plan, e))
-            except SQLAlchemyError:
+            except (ValueError,SQLAlchemyError):
+                # Invalid legacy scope must not expose another offering's class.
                 pass
 
         self._scheduled_items = scheduled_items
@@ -906,11 +913,13 @@ class OverviewPage(QWidget):
             return
         matches = self.class_filters.matching_ids()
         pairs = [(plan,e) for plan,e in self._class_pairs if e.id in matches]
-        day = self.class_filters.combos['day'].currentData()
+        selected_days = self.class_filters.selected_values('day')
+        day = next(iter(selected_days)) if len(selected_days)==1 else None
+        day_label = ', '.join(day for day in ('Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday') if day in selected_days)
         self.classes_title.setText("Today's Classes" if day==datetime.now().strftime('%A') else
                                    f"{day}'s Classes" if day else 'My Classes')
-        empty = 'No matching records. Use Clear filters to reset.' if self.class_filters.records else 'No classes scheduled for your account.'
-        self._update_today_classes(entries_today=pairs,empty_message=empty,display_day=day or 'All days',**self._class_context)
+        empty = 'No matching records. Use Clear All to reset.' if self.class_filters.records else 'No classes scheduled for your account.'
+        self._update_today_classes(entries_today=pairs,empty_message=empty,display_day=day_label or 'All days',**self._class_context)
         context = {key:value for key,value in self._class_context.items() if key!='plans'}
         self._update_today_timeline(entries_today=[(p,e) for p,e in pairs if e.day_of_week==datetime.now().strftime('%A')],**context)
 
@@ -1135,8 +1144,7 @@ class OverviewPage(QWidget):
                 lb_layout = QVBoxLayout(lunch_box)
                 lb_layout.setContentsMargins(4, 6, 4, 6)
                 lb_layout.setSpacing(2)
-                lb_icon = QLabel()
-                lb_icon.setPixmap(outline_icon('clock').pixmap(16, 16))
+                lb_icon = IconLabel('clock',16)
                 lb_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 lb_icon.setStyleSheet("font-size: 13px; background: transparent; border: none;")
                 lb_txt = QLabel("Lunch")
@@ -1295,8 +1303,9 @@ class OverviewPage(QWidget):
 
         if total_classes == 0:
             empty_slice = self.pie_series.append("No Classes (0)", 1)
-            empty_slice.setColor(QColor("#334155"))
-            empty_slice.setBorderColor(QColor("#1e293b"))
+            empty_slice.setProperty("themeSourceColor", "#334155")
+            empty_slice.setColor(themed_color("#334155","surface"))
+            empty_slice.setBorderColor(themed_color("#1e293b","border"))
             empty_slice.setBorderWidth(2)
             return
 
@@ -1307,12 +1316,23 @@ class OverviewPage(QWidget):
             slc = self.pie_series.append(
                 f"{dept_code} ({count} · {dept_hrs_str}h)", count
             )
-            slc.setColor(color)
-            slc.setBorderColor(QColor("#1e293b"))
+            slc.setProperty("themeSourceColor", color.name())
+            slc.setColor(themed_color(color,"strong"))
+            slc.setBorderColor(themed_color("#1e293b","border"))
             slc.setBorderWidth(2)
             slc.hovered.connect(
                 lambda hovered, s=slc: s.setExploded(hovered)
             )
+
+    def refresh_theme(self):
+        if not hasattr(self,'pie_chart'):
+            return
+        self.pie_chart.legend().setLabelColor(themed_color('#cbd5e1'))
+        for slice_ in self.pie_series.slices():
+            source = slice_.property('themeSourceColor')
+            if source:
+                slice_.setColor(themed_color(source,'surface' if source=='#334155' else 'strong'))
+                slice_.setBorderColor(themed_color('#1e293b','border'))
 
     def _tick_next_class_timer(self) -> None:
         """Update the live clock, Next Class real-time countdown, and progress bar."""

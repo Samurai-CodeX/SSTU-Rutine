@@ -1,15 +1,16 @@
 """Logged-out Bento Welcome. Illustrations and sample data never access storage."""
+from styles import themed_color
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
     QSizePolicy, QStyledItemDelegate, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from config import APP_NAME, get_logo_path
+from config import APP_NAME
 from responsive_ui import COMPACT, WIDE, ResponsiveRow, WrappingLabel, font_scale, prepare_page
 from styles import ACCENT, PRIMARY_BUTTON_STYLE, SECONDARY_BUTTON_STYLE, SECONDARY, TEXT
-from ui_components import AppButton, outline_icon
+from ui_components import AppButton, outline_icon, IconLabel, LogoLabel
 
 
 CARD = "#14283D"
@@ -42,8 +43,7 @@ class WelcomeCard(QFrame):
     def add_heading(self, text, icon, description=None):
         row = QHBoxLayout()
         row.setSpacing(16)
-        image = QLabel()
-        image.setPixmap(outline_icon(icon, "#C4D8F3").pixmap(30, 30))
+        image = IconLabel(icon, 30, "#C4D8F3")
         image.setFixedSize(32, 32)
         row.addWidget(image, 0, Qt.AlignmentFlag.AlignTop)
         words = QVBoxLayout()
@@ -85,22 +85,22 @@ class WelcomeSketch(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setFont(self.font())
-        painter.setPen(QPen(QColor(EDGE), 1))
+        painter.setPen(QPen(themed_color(EDGE,"border"), 1))
         if self.kind == "schedule":
             width = min(self.width() - 4, 176)
             left, top = (self.width() - width) / 2, (self.height() - 114) / 2
             for index, color in enumerate((ACCENT, "#62A2EC", "#39C89C")):
                 box = QRectF(left, top + index * 39, width, 32)
                 gradient = QLinearGradient(box.topLeft(), box.topRight())
-                gradient.setColorAt(0, QColor("#383B70" if index == 0 else "#263F59"))
-                gradient.setColorAt(1, QColor("#2B3654"))
+                gradient.setColorAt(0, themed_color("#383B70" if index == 0 else "#263F59","surface"))
+                gradient.setColorAt(1, themed_color("#2B3654","surface"))
                 painter.setBrush(gradient)
-                painter.setPen(QPen(QColor("#8998C5"), 1))
+                painter.setPen(QPen(themed_color("#8998C5","border"), 1))
                 painter.drawRoundedRect(box, 7, 7)
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(color))
+                painter.setBrush(themed_color(color,"strong"))
                 painter.drawRoundedRect(box.adjusted(9, 6, -width + 17, -6), 3, 3)
-                painter.setBrush(QColor("#6F84A4"))
+                painter.setBrush(themed_color("#6F84A4","border"))
                 painter.drawRoundedRect(QRectF(left + 28, box.y() + 11, width * (.54 if index != 1 else .45), 9), 3, 3)
         elif self.kind == "drag":
             width = min(self.width() - 2, 180)
@@ -108,13 +108,13 @@ class WelcomeSketch(QWidget):
             stack_width = (width - 20) / 2
             for column in range(2):
                 x = left + column * (stack_width + 20)
-                painter.setPen(QPen(QColor(EDGE), 1.2))
-                painter.setBrush(QColor(INSET))
+                painter.setPen(QPen(themed_color(EDGE,"border"), 1.2))
+                painter.setBrush(themed_color(INSET,"surface"))
                 painter.drawRoundedRect(QRectF(x, top, stack_width, 110), 9, 9)
                 for row in range(3):
                     accent = row == (1 if column == 0 else 2)
-                    painter.setBrush(QColor("#48419B" if accent else "#3B516C"))
-                    painter.setPen(QPen(QColor("#BE9AFF"), 1.5) if accent else QPen(Qt.PenStyle.NoPen))
+                    painter.setBrush(themed_color("#48419B" if accent else "#3B516C","surface"))
+                    painter.setPen(QPen(themed_color("#BE9AFF","border"), 1.5) if accent else QPen(Qt.PenStyle.NoPen))
                     painter.drawRoundedRect(QRectF(x + 8, top + 9 + row * 32, stack_width - 16, 25), 5, 5)
         else:
             self._paint_document(painter)
@@ -144,10 +144,10 @@ class WelcomeSketch(QWidget):
         painter.drawPath(page)
         painter.drawLine(self._point(left + width - 20, top), self._point(left + width - 20, top + 20))
         painter.drawLine(self._point(left + width - 20, top + 20), self._point(left + width, top + 20))
-        painter.setBrush(QColor(ACCENT))
+        painter.setBrush(themed_color(ACCENT,"strong"))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawRoundedRect(QRectF(left + 12, top + 12, 40, 23), 5, 5)
-        painter.setPen(QColor(TEXT))
+        painter.setPen(QColor("#FFFFFF"))
         painter.drawText(QRectF(left + 12, top + 12, 40, 23), Qt.AlignmentFlag.AlignCenter, "PDF")
         painter.setPen(QPen(QColor("#B2C2D8"), 4))
         for index, length in enumerate((100, 100, 82)):
@@ -168,8 +168,7 @@ class FeatureCard(WelcomeCard):
         row.setSpacing(14)
         words = QVBoxLayout()
         words.setSpacing(8)
-        image = QLabel()
-        image.setPixmap(outline_icon(icon, "#C4D8F3").pixmap(30, 30))
+        image = IconLabel(icon, 30, "#C4D8F3")
         image.setFixedSize(32, 32)
         row.addWidget(image, 0, Qt.AlignmentFlag.AlignTop)
         words.addWidget(label(title, 25, heading=True))
@@ -191,12 +190,12 @@ class SampleBlockDelegate(QStyledItemDelegate):
             return super().paint(painter, option, index)
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(option.rect, QColor(INSET))
-        painter.setPen(QPen(QColor(EDGE), 1))
+        painter.fillRect(option.rect, themed_color(INSET,"surface"))
+        painter.setPen(QPen(themed_color(EDGE,"border"), 1))
         painter.drawLine(option.rect.bottomLeft(), option.rect.bottomRight())
         painter.drawLine(option.rect.topRight(), option.rect.bottomRight())
         rect = QRectF(option.rect).adjusted(9, 11, -9, -11)
-        painter.setBrush(QColor(color))
+        painter.setBrush(themed_color(color,"strong"))
         painter.setPen(Qt.PenStyle.NoPen)
         text = index.data()
         if text.startswith("Lab"):
@@ -206,7 +205,7 @@ class SampleBlockDelegate(QStyledItemDelegate):
             second_slot = QRectF(rect.x(), rect.y() + height + gap, rect.width(), height)
             painter.drawRoundedRect(first_slot, 5, 5)
             painter.drawRoundedRect(second_slot, 5, 5)
-            painter.setPen(QPen(QColor(color), 2))
+            painter.setPen(QPen(themed_color(color,"strong"), 2))
             painter.drawLine(QPointF(first_slot.center().x(), first_slot.bottom()),
                              QPointF(second_slot.center().x(), second_slot.top()))
             rect = first_slot
@@ -218,7 +217,7 @@ class SampleBlockDelegate(QStyledItemDelegate):
         font.setPointSizeF(max(8, font.pointSizeF() - 2))
         painter.setFont(font)
         if painter.fontMetrics().horizontalAdvance(text) <= rect.width() - 4:
-            painter.setPen(QColor(TEXT))
+            painter.setPen(QColor("#FFFFFF"))
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
         painter.restore()
 
@@ -335,9 +334,8 @@ class BentoWelcomePage(QWidget):
         divider.setStyleSheet(f"background: {EDGE}; border: none;")
         root.addWidget(divider)
         supporting = QHBoxLayout()
-        icon = QLabel()
+        icon = IconLabel("user", 26, "#C4D8F3")
         icon.setFixedSize(28, 28)
-        icon.setPixmap(outline_icon("user", "#C4D8F3").pixmap(26, 26))
         supporting.addWidget(icon)
         supporting.addWidget(label("Sign in to view your personal teaching dashboard.", 17), 1)
         root.addLayout(supporting)
@@ -353,19 +351,7 @@ class BentoWelcomePage(QWidget):
         card.body.setSpacing(18)
         brand = QHBoxLayout()
         brand.setSpacing(22)
-        self.logo = QLabel()
-        self.logo.setFixedSize(86, 86)
-        self.logo.setAccessibleName(f"{APP_NAME} logo")
-        path = get_logo_path("dark")
-        if path.exists():
-            ratio = self.devicePixelRatioF()
-            pixmap = QPixmap(str(path)).scaled(round(86 * ratio), round(86 * ratio),
-                Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-            pixmap.setDevicePixelRatio(ratio)
-            self.logo.setPixmap(pixmap)
-        else:
-            self.logo.setText(APP_NAME)
-            self.logo.setWordWrap(True)
+        self.logo = LogoLabel(86)
         brand.addWidget(self.logo)
         category = label("University Routine &\nSchedule Manager", 17)
         category.setProperty("badge", True)

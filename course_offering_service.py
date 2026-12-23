@@ -1,4 +1,6 @@
-from sqlalchemy import select
+from datetime import datetime
+
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
 from database import SessionLocal
@@ -8,6 +10,8 @@ from models import (
     CourseOffering,
     Semester,
     Teacher,
+    RoutineEntry,
+    RoutinePlan,
 )
 from teacher_auth import require_admin
 
@@ -136,9 +140,6 @@ def create_course_offering(
             teacher_id,
         )
 
-        if course.course_category == "Lab" and consecutive_slots < 2:
-            consecutive_slots = 2
-
         offering = CourseOffering(
             semester_id=semester_id,
             course_id=course_id,
@@ -187,7 +188,7 @@ def update_course_offering(
     teacher_id: int,
     weekly_sessions: int,
     consecutive_slots: int,
-) -> None:
+) -> dict:
     """Validate and update a Course Offering."""
 
     require_admin()
@@ -197,6 +198,7 @@ def update_course_offering(
     )
 
     with SessionLocal() as session:
+        session.execute(text('BEGIN IMMEDIATE'))
         offering = session.get(
             CourseOffering,
             offering_id,
@@ -215,8 +217,32 @@ def update_course_offering(
             teacher_id,
         )
 
-        if course.course_category == "Lab" and consecutive_slots < 2:
-            consecutive_slots = 2
+        entries = list(session.scalars(select(RoutineEntry).where(
+            RoutineEntry.course_offering_id==offering.id)).all())
+        changed = (offering.semester_id,offering.course_id,offering.teacher_id,
+                   offering.weekly_sessions,offering.consecutive_slots)!=(
+                   semester_id,course_id,teacher_id,weekly_sessions,consecutive_slots)
+        plans = {plan.id:plan for plan in session.scalars(select(RoutinePlan).where(
+            RoutinePlan.id.in_({entry.routine_plan_id for entry in entries}))).all()}
+        if changed and any(plan.status!='Draft' for plan in plans.values()):
+            raise ValueError('This offering is used by a Published routine. Return the affected routines to Draft before changing it.')
+        reconcile = bool(entries) and changed
+        changes = {'delete': [], 'updates': [], 'adjusted_sessions': 0,
+                   'removed_sessions': 0, 'pending_sessions': 0, 'notes': []}
+        if reconcile:
+            from offering_schedule_sync import plan_offering_reconciliation
+            changes = plan_offering_reconciliation(session,offering,plans,semester_id=semester_id,
+                course=course,teacher_id=teacher_id,weekly_sessions=weekly_sessions,
+                consecutive_slots=consecutive_slots)
+        elif entries and (offering.teacher_id!=teacher_id or any(entry.teacher_id!=teacher_id for entry in entries)):
+            if any(plan.status!='Draft' for plan in plans.values()):
+                raise ValueError('Return the affected routines to Draft before syncing their teacher assignments.')
+            from offering_assignment_service import validate_teacher_changes
+            validate_teacher_changes(session,entries,overrides={offering.id:teacher_id})
+            for entry in entries:
+                entry.teacher_id = teacher_id
+        for plan in plans.values():
+            plan.updated_at = datetime.now()
 
         offering.semester_id = semester_id
         offering.course_id = course_id
@@ -227,14 +253,29 @@ def update_course_offering(
         )
 
         try:
+            session.flush([offering])
+            if reconcile:
+                for entry in changes['delete']:
+                    session.delete(entry)
+                existing_updates = [entry for entry,_fields in changes['updates'] if entry is not None]
+                largest_slot = max(session.scalars(select(RoutineEntry.slot_number)).all(),default=0)
+                for index,entry in enumerate(existing_updates):
+                    entry.slot_number = max(10000,largest_slot+1) + index
+                session.flush()
+                for entry,fields in changes['updates']:
+                    if entry is None:
+                        session.add(RoutineEntry(**fields))
+                    else:
+                        for key,value in fields.items():
+                            setattr(entry,key,value)
             session.commit()
+            return {key:value for key,value in changes.items() if key not in ('delete','updates')}
 
         except IntegrityError as error:
             session.rollback()
-            raise ValueError(
-                "This Course already has an Offering "
-                "for the selected Semester."
-            ) from error
+            if 'course_offerings' in str(error.orig):
+                raise ValueError('This Course already has an Offering for the selected Semester.') from error
+            raise ValueError('The edited offering and routine layout could not be saved. No changes were saved.') from error
 
 
 def delete_course_offering(

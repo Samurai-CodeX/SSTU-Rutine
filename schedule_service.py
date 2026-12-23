@@ -79,6 +79,23 @@ def time_to_minutes(value: time) -> int:
     return (value.hour * 60) + value.minute
 
 
+def consecutive_teaching_times(previous_end, next_start, short_break, lunch_start, lunch_end):
+    """Lunch may separate consecutive teaching slots, but is never a class."""
+    gap = time_to_minutes(next_start) - time_to_minutes(previous_end)
+    return gap >= 0 and (gap == short_break or
+                        (previous_end <= lunch_start and next_start >= lunch_end))
+
+
+def valid_session_slots(slots, short_break, lunch_start, lunch_end):
+    """A complete same-day block can pause for lunch between teaching slots."""
+    if not slots or any(slot is None or
+            (slot.start_time < lunch_end and slot.end_time > lunch_start) for slot in slots):
+        return False
+    return all(second.number == first.number + 1 and consecutive_teaching_times(
+        first.end_time, second.start_time, short_break, lunch_start, lunch_end)
+        for first, second in zip(slots, slots[1:]))
+
+
 def minutes_to_time(total_minutes: int) -> time:
     """Convert minutes after midnight into a time value."""
 
@@ -254,7 +271,7 @@ def save_schedule_settings(
     """Validate and save the global schedule settings."""
 
     require_admin()
-    generate_slots(
+    slots = generate_slots(
         day_start,
         day_end,
         class_duration_minutes,
@@ -271,6 +288,17 @@ def save_schedule_settings(
         settings = session.get(
             ScheduleSettings,
             1,
+        )
+
+        # Persist the clock and every affected class together. Previously only
+        # the settings row changed, leaving old lab gaps under new grid headers.
+        from routine_entry_service import _timing
+        from schedule_timing_sync import synchronize_routine_times
+        old_slots, old_break, old_lunch_start, old_lunch_end = _timing(session)
+        synchronize_routine_times(
+            session, slots, short_break_minutes, lunch_start, lunch_end,
+            previous_slots=old_slots, previous_short_break=old_break,
+            previous_lunch_start=old_lunch_start, previous_lunch_end=old_lunch_end,
         )
 
         if settings is None:

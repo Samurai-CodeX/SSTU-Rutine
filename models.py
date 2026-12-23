@@ -458,6 +458,26 @@ class RoutinePlan(Base):
     )
 
 
+class DepartmentScheduleConfig(Base):
+    __tablename__ = 'department_schedule_config'
+
+    department_id: Mapped[int] = mapped_column(
+        ForeignKey('departments.id', ondelete='CASCADE'), primary_key=True)
+    academic_session: Mapped[str] = mapped_column(String(20), nullable=False)
+
+
+class BatchScheduleTarget(Base):
+    """An explicitly selected running semester and Draft routine per batch."""
+    __tablename__ = 'batch_schedule_targets'
+
+    batch_id: Mapped[int] = mapped_column(
+        ForeignKey('batches.id', ondelete='CASCADE'), primary_key=True)
+    semester_id: Mapped[int] = mapped_column(
+        ForeignKey('semesters.id', ondelete='CASCADE'), nullable=False)
+    routine_plan_id: Mapped[int | None] = mapped_column(
+        ForeignKey('routine_plans.id', ondelete='SET NULL'), nullable=True)
+
+
 class RoutineEntry(Base):
     __tablename__ = "routine_entries"
 

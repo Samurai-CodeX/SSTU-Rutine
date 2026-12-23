@@ -8,7 +8,7 @@ import re
 # Retain the version previously displayed by the application. Update deliberately
 # for a release; UI displays and bundle metadata read this single source.
 APP_VERSION = "0.1"
-DEVELOPER_CREDIT = "Designed & Developed by CodeNoir"
+DEVELOPER_CREDIT = "Design and Developed by CodeNoir"
 HISTORY_FILENAME = "release_history.json"
 NO_RELEASE_NOTES = "No release notes available for this version."
 

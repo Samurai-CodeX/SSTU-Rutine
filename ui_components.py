@@ -1,14 +1,17 @@
 """Shared native Qt visual components; no services or database access."""
 import re
+from collections import OrderedDict
 
 from PySide6.QtCore import QByteArray, QRectF, QSize, Qt
 from PySide6.QtGui import QIcon, QIconEngine, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QLabel, QPushButton, QToolButton
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QToolButton
 
-from styles import BADGE_STYLE, DANGER, ICON_BUTTON_STYLE, SECONDARY
+from styles import BADGE_STYLE, DANGER, ICON_BUTTON_STYLE, SECONDARY, theme_color
 
 _PATHS = {
+    'sun': '<circle cx="12" cy="12" r="4"/><path d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/>',
+    'moon': '<path d="M21 13a9 9 0 0 1-10-10A9 9 0 1 0 21 13Z"/>',
     'info': '<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v1"/>',
     'home': '<path d="m3 10 9-7 9 7v10H14v-6h-4v6H3Z"/>',
     'academic': '<path d="M3 21V8h18v13M2 8l10-5 10 5M7 11v6m5-6v6m5-6v6M2 21h20"/>',
@@ -33,7 +36,7 @@ _PATHS = {
     'chevron-right': '<path d="m9 5 7 7-7 7"/>',
     'chevron-down': '<path d="m5 9 7 7 7-7"/>',
     'chevron-left': '<path d="m15 5-7 7 7 7"/>',
-    'refresh': '<path d="M20 7v5h-5M4 17v-5h5M5 8a8 8 0 0 1 13-3l2 3M4 16l2 3a8 8 0 0 0 13-3"/>',
+    'refresh': '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/>',
     'save': '<path d="M3 3h15l3 3v15H3Zm4 0v6h10V3M7 21v-8h10v8"/>',
     'close': '<path d="m6 6 12 12M6 18 18 6"/>',
     'check': '<path d="m4 12 5 5L20 6"/>',
@@ -50,17 +53,27 @@ _PATHS = {
 
 
 class _OutlineEngine(QIconEngine):
-    def __init__(self, name, color):
+    def __init__(self, name, color, resolve_theme=True):
         super().__init__()
-        self.name, self.color = name, color
+        self.name, self.color, self.resolve_theme = name, color, resolve_theme
+        self._rendered_color = None
+
+    def _renderer(self):
+        name = self.name
+        color = theme_color(self.color, "icon") if self.resolve_theme else self.color
+        if color == self._rendered_color:
+            return self.renderer
+        self._rendered_color = color
         self.renderer = QSvgRenderer(QByteArray((f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'+_PATHS.get(name, _PATHS['file'])+'</svg>').encode()))
+        return self.renderer
+
     def clone(self):
-        return _OutlineEngine(self.name, self.color)
+        return _OutlineEngine(self.name, self.color, self.resolve_theme)
     def paint(self, painter, rect, mode, state):
         painter.save()
         if mode == QIcon.Mode.Disabled:
             painter.setOpacity(0.4)
-        self.renderer.render(painter, QRectF(rect))
+        self._renderer().render(painter, QRectF(rect))
         painter.restore()
     def pixmap(self, size, mode, state):
         result = QPixmap(size)
@@ -80,8 +93,54 @@ class _OutlineEngine(QIconEngine):
         return result
 
 
-def outline_icon(name, color=SECONDARY):
-    return QIcon(_OutlineEngine(name, color))
+_ICON_SOURCES = OrderedDict()
+
+def outline_icon(name, color=SECONDARY, *, resolve_theme=True):
+    icon = QIcon(_OutlineEngine(name, color, resolve_theme))
+    _ICON_SOURCES[icon.cacheKey()] = (name, color, resolve_theme)
+    if len(_ICON_SOURCES) > 16384:
+        _ICON_SOURCES.popitem(last=False)
+    return icon
+
+
+def icon_source(icon):
+    return _ICON_SOURCES.get(icon.cacheKey())
+
+
+class IconLabel(QLabel):
+    """Rasterized outline refreshed for appearance and device pixel ratio."""
+    def __init__(self, name, size=24, color=SECONDARY, parent=None):
+        super().__init__(parent)
+        self._icon_name, self._icon_size, self._icon_color = name, size, color
+        self.refresh_theme()
+
+    def refresh_theme(self):
+        ratio = self.devicePixelRatioF()
+        icon = outline_icon(self._icon_name, self._icon_color)
+        self.setPixmap(icon.pixmap(QSize(self._icon_size,self._icon_size),ratio))
+
+
+class LogoLabel(QLabel):
+    def __init__(self, size, parent=None):
+        super().__init__(parent)
+        self._logo_size = size
+        self.setFixedSize(size,size)
+        from config import APP_NAME
+        self.setAccessibleName(f'{APP_NAME} logo')
+        self.refresh_theme()
+
+    def refresh_theme(self):
+        from config import APP_NAME, get_logo_path
+        path = get_logo_path()
+        if path.exists():
+            ratio = self.devicePixelRatioF()
+            pixmap = QPixmap(str(path)).scaled(round(self._logo_size*ratio),round(self._logo_size*ratio),
+                Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation)
+            pixmap.setDevicePixelRatio(ratio)
+            self.setPixmap(pixmap)
+        else:
+            self.setText(APP_NAME)
+            self.setWordWrap(True)
 
 
 _EMOJI_ICONS = {'🏠':'home','🏫':'database','🏢':'department','🎓':'batch','📚':'course','🗓':'calendar','📅':'calendar',
@@ -111,6 +170,12 @@ class AppButton(QPushButton):
         if icon_name:
             self.setIcon(outline_icon(icon_name, DANGER if icon_name=='trash' else SECONDARY))
         super().setText(text)
+        # Save -> Update changes recreate the semantic icon without a StyleChange
+        # event. Reapply its foreground against the button's existing surface.
+        app = QApplication.instance()
+        manager = getattr(app, '_theme_manager', None) if app else None
+        if manager:
+            manager.refresh_button_icon(self)
 
     def sizeHint(self):
         hint = super().sizeHint()

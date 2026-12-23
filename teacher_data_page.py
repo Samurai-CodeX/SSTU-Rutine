@@ -1,3 +1,4 @@
+from PySide6.QtCore import Signal
 from directory_ui import DirectoryController
 from PySide6.QtWidgets import (
     QWidget,
@@ -35,6 +36,8 @@ from styles import (
 
 
 class TeacherDataPage(QWidget):
+    teachers_changed = Signal()
+
     def __init__(self):
         super().__init__()
 
@@ -56,6 +59,7 @@ class TeacherDataPage(QWidget):
 
         teacher_form = QFormLayout(teacher_group)
         teacher_form.setSpacing(12)
+        self.teacher_form = teacher_form
 
         self.department_input = QComboBox()
         teacher_form.addRow(
@@ -65,7 +69,7 @@ class TeacherDataPage(QWidget):
 
         self.teacher_name_input = QLineEdit()
         self.teacher_name_input.setPlaceholderText(
-            "Example: Dr. Rahim Ahmed"
+            "Example: Md. Anwar Hossein Wadud"
         )
         teacher_form.addRow(
             "Teacher Name:",
@@ -74,7 +78,7 @@ class TeacherDataPage(QWidget):
 
         self.teacher_code_input = QLineEdit()
         self.teacher_code_input.setPlaceholderText(
-            "Example: RA"
+            "Example: AHW"
         )
         self.teacher_code_input.setMaxLength(20)
         teacher_form.addRow(
@@ -101,7 +105,7 @@ class TeacherDataPage(QWidget):
 
         self.designation_input = QLineEdit()
         self.designation_input.setPlaceholderText(
-            "Example: Associate Professor"
+            "Example: Assistant Professor"
         )
         teacher_form.addRow(
             "Designation:",
@@ -119,7 +123,7 @@ class TeacherDataPage(QWidget):
 
         self.email_input = QLineEdit()
         self.email_input.setPlaceholderText(
-            "Example: teacher@example.com"
+            "Example: teacher@sstu.ac.bd"
         )
         teacher_form.addRow(
             "Email:",
@@ -217,6 +221,7 @@ class TeacherDataPage(QWidget):
             self.teacher_type_input.currentData()
         )
 
+        self.teacher_form.setRowVisible(self.affiliation_input, is_guest)
         self.affiliation_input.setEnabled(is_guest)
 
         if not is_guest:
@@ -429,6 +434,7 @@ class TeacherDataPage(QWidget):
             self.reset_form()
 
         self.load_teachers()
+        self.teachers_changed.emit()
 
         QMessageBox.information(
             self,
@@ -506,6 +512,7 @@ class TeacherDataPage(QWidget):
 
         self.reset_form()
         self.load_teachers()
+        self.teachers_changed.emit()
 
     def reset_form(self):
         self.selected_teacher_id = None

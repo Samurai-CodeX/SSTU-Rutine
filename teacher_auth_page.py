@@ -28,15 +28,18 @@ from responsive_ui import (
     scroll_page,
 )
 
-from config import DATABASE_PATH, REMEMBER_TOKEN_PATH
+from config import ASSETS_DIR, DATABASE_PATH, REMEMBER_TOKEN_PATH
 from profile_images import ImageValidationError, load_profile_image
 from profile_photo_widgets import (
     CircularAvatar, ProfilePhotoCropDialog, account_initials, avatar_image,
 )
 from database import backup_database, restore_database
 from styles import (
+    ACCENT,
+    BG_CARD,
     DANGER_BUTTON_STYLE,
     PRIMARY_BUTTON_STYLE,
+    SECONDARY,
     SECONDARY_BUTTON_STYLE,
     TITLE_STYLE,
 )
@@ -327,8 +330,18 @@ class TeacherAuthPage(QWidget):
         layout.addLayout(form)
 
         self.remember_me_checkbox = QCheckBox("Remember me on this device")
+        check_path = (ASSETS_DIR / "checkmark-white.svg").as_posix().replace('"', '\\"')
         self.remember_me_checkbox.setStyleSheet(
-            "QCheckBox { color: #cbd5e1; font-size: 12px; background: transparent; }"
+            f'''
+            QCheckBox {{ color: {SECONDARY}; font-size: 12px; background: transparent;
+                spacing: 8px; padding: 3px; border: 1px solid transparent; border-radius: 4px; }}
+            QCheckBox:focus {{ border-color: {ACCENT}; }}
+            QCheckBox::indicator {{ width: 18px; height: 18px; border: 1px solid {SECONDARY};
+                border-radius: 4px; background: {BG_CARD}; }}
+            QCheckBox::indicator:hover {{ border-color: {ACCENT}; }}
+            QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT};
+                image: url("{check_path}"); }}
+            '''
         )
         self.remember_me_checkbox.setCursor(Qt.CursorShape.PointingHandCursor)
         layout.addWidget(self.remember_me_checkbox)

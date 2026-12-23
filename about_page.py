@@ -1,16 +1,15 @@
 """Native, offline About page using shared app metadata and visual components."""
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QFrame, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 import app_metadata
-from config import APP_NAME, BASE_DIR, get_logo_path
+from config import APP_NAME, BASE_DIR
 from responsive_ui import CardLayout, ResponsiveRow, WrappingLabel, prepare_page
 from styles import (
     ACCENT, BG_CARD, BORDER, DESCRIPTION_STYLE, SECONDARY, SECTION_TITLE_STYLE,
     SECONDARY_BUTTON_STYLE, TEXT, TITLE_STYLE,
 )
-from ui_components import action_button, badge, outline_icon
+from ui_components import LogoLabel, action_button, badge, outline_icon
 
 
 FEATURES = (
@@ -98,20 +97,7 @@ class AboutPage(QWidget):
 
         identity, identity_layout = surface()
         identity_row = ResponsiveRow()
-        logo = QLabel()
-        logo.setFixedSize(72, 72)
-        path = get_logo_path("dark")
-        if path.exists():
-            pixmap = QPixmap(str(path))
-            ratio = self.devicePixelRatioF()
-            pixmap = pixmap.scaled(round(72 * ratio), round(72 * ratio), Qt.AspectRatioMode.KeepAspectRatio,
-                                   Qt.TransformationMode.SmoothTransformation)
-            pixmap.setDevicePixelRatio(ratio)
-            logo.setPixmap(pixmap)
-        else:
-            logo.setText(APP_NAME)
-            logo.setWordWrap(True)
-        logo.setAccessibleName(f"{APP_NAME} logo")
+        logo = LogoLabel(72)
         identity_row.addWidget(logo)
         name_layout = QVBoxLayout()
         name_layout.addWidget(text_label(APP_NAME, SECTION_TITLE_STYLE))

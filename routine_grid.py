@@ -1,6 +1,7 @@
 import json
 from typing import Optional
 
+from styles import themed_color
 from PySide6.QtCore import QPoint, Qt, Signal, QTimer
 from PySide6.QtGui import (
     QColor,
@@ -48,10 +49,10 @@ class DropTargetDelegate(QStyledItemDelegate):
         painter.restore()
         if (index.row(), index.column()) in table.drop_cells:
             painter.save()
-            color = QColor(ACCENT if table.drop_valid else DANGER)
+            color = themed_color(ACCENT if table.drop_valid else DANGER)
             color.setAlpha(45)
             painter.fillRect(option.rect, color)
-            painter.setPen(QPen(QColor(ACCENT if table.drop_valid else DANGER), 1))
+            painter.setPen(QPen(themed_color(ACCENT if table.drop_valid else DANGER), 1))
             painter.drawRect(option.rect.adjusted(1, 1, -1, -1))
             painter.restore()
 
@@ -69,6 +70,7 @@ class DragDropTableWidget(QTableWidget):
         self.parent_grid = parent_grid
         self.drag_start_pos: Optional[QPoint] = None
         self.drag_cell_data: Optional[dict] = None
+        self.drag_running = False
         self.drop_cells = set()
         self.drop_valid = False
         self._feedback_key = None
@@ -131,9 +133,11 @@ class DragDropTableWidget(QTableWidget):
         logical_size = pixmap.deviceIndependentSize()
         drag.setHotSpot(QPoint(round(logical_size.width() / 2), round(logical_size.height() / 2)))
 
+        self.drag_running = True
         try:
             drag.exec(Qt.DropAction.MoveAction)
         finally:
+            self.drag_running = False
             self.drag_cell_data = None
             self.drag_start_pos = None
             self.clear_drop_feedback()
@@ -166,8 +170,8 @@ class DragDropTableWidget(QTableWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         is_lab = cell_data.get("category") == "Lab"
-        bg_color = QColor("#0e3a47" if is_lab else ACCENT_DIM)
-        border_color = QColor("#06b6d4" if is_lab else ACCENT)
+        bg_color = themed_color("#0e3a47" if is_lab else ACCENT_DIM, "surface")
+        border_color = themed_color("#06b6d4" if is_lab else ACCENT, "border")
 
         painter.setBrush(bg_color)
         painter.setPen(QPen(border_color, 1))
@@ -178,7 +182,7 @@ class DragDropTableWidget(QTableWidget):
         bold_font.setPointSize(10)
         bold_font.setBold(True)
         painter.setFont(bold_font)
-        painter.setPen(QColor(TEXT))
+        painter.setPen(themed_color(TEXT))
         short = cell_data.get("short_name", "")
         card_title = (
             f"{cell_data.get('course_code', 'Class')} ({short})"
@@ -190,7 +194,7 @@ class DragDropTableWidget(QTableWidget):
         small_font = QFont()
         small_font.setPointSize(8)
         painter.setFont(small_font)
-        painter.setPen(QColor(SECONDARY))
+        painter.setPen(themed_color(SECONDARY))
         teacher_str = cell_data.get("teacher_code", "")
         room_str = cell_data.get("room_name", "")
         painter.drawText(12, 40, f"Teacher: {teacher_str}")
@@ -302,8 +306,10 @@ class DragDropTableWidget(QTableWidget):
                             "consecutive_slots": (data or {}).get("consecutive", 1)}
             self._feedback_key, self._feedback = key, feedback
             self.drop_valid = feedback["valid"]
-            self.drop_cells = {(row, column) for column in range(col, min(
-                self.columnCount(), col + feedback.get("consecutive_slots", 1)))}
+            start_col = next((i for i,slot in enumerate(self.parent_grid.slots)
+                              if slot.number == feedback.get('starting_slot_number')),col)
+            self.drop_cells = {(row, column) for column in range(start_col, min(
+                self.columnCount(), start_col + feedback.get("consecutive_slots", 1)))}
             self.parent_grid.summary_label.setText(feedback["reason"].split("\n")[0])
             if feedback["valid"]:
                 QToolTip.hideText()

@@ -9,6 +9,7 @@ from styles import theme_stylesheet
 
 from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QApplication, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
     QLayout, QLabel, QScrollArea, QSizePolicy, QStackedLayout,
     QStyledItemDelegate, QTableWidget, QToolTip, QVBoxLayout, QWidget, QWidgetItem,
@@ -512,6 +513,9 @@ def _scale_style(obj):
     obj.setProperty("responsiveScaledStyle", scaled)
     if style != scaled:
         obj.setStyleSheet(scaled)
+    manager = getattr(QApplication.instance(), "_theme_manager", None)
+    if manager and isinstance(obj, QAbstractButton):
+        manager.refresh_button_icon(obj)
 
 
 def fit_dialog(dialog):

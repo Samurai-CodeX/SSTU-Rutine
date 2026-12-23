@@ -424,7 +424,7 @@ def migrate_course_offerings(connection, inspector):
     if "course_offerings" not in inspector.get_table_names():
         return
 
-    # Ensure consecutive_slots and weekly_sessions match course credits and category
+    # Repair invalid legacy requirements while retaining valid saved choices.
     courses = connection.execute(
         text("SELECT id, credits, course_category FROM courses")
     ).fetchall()
@@ -451,6 +451,10 @@ def migrate_course_offerings(connection, inspector):
             else:
                 exp_weekly = 1
 
+        # Defaults repair invalid legacy values, never overwrite an explicit
+        # valid requirement or split an existing longer lab block on restart.
+        exp_weekly = weekly if isinstance(weekly,int) and 1<=weekly<=20 else exp_weekly
+        exp_consec = consec if isinstance(consec,int) and 1<=consec<=4 else exp_consec
         if consec != exp_consec or weekly != exp_weekly:
             connection.execute(
                 text(
@@ -569,6 +573,46 @@ def migrate_schedule_settings(connection, inspector):
         connection.execute(text("ALTER TABLE schedule_settings ADD COLUMN working_days VARCHAR(120)"))
 
 
+def migrate_routine_teacher_guards(connection):
+    if not {'routine_entries','course_offerings'}.issubset(inspect(connection).get_table_names()):
+        return
+    for name,event in (('insert','INSERT'),('update','UPDATE OF teacher_id, course_offering_id, semester_id')):
+        connection.exec_driver_sql(f"""CREATE TRIGGER IF NOT EXISTS routine_offering_teacher_{name}
+            BEFORE {event} ON routine_entries
+            WHEN NOT EXISTS (SELECT 1 FROM course_offerings
+                             WHERE id=NEW.course_offering_id AND teacher_id=NEW.teacher_id
+                             AND semester_id=NEW.semester_id)
+            BEGIN SELECT RAISE(ABORT,'Routine teacher must match its Course Offering'); END""")
+
+
+ACADEMIC_SYNC_TABLES = (
+    'departments', 'batches', 'semesters', 'teachers', 'courses',
+    'course_offerings', 'rooms', 'schedule_settings', 'routine_plans', 'routine_entries',
+)
+
+
+def migrate_academic_change_tracking(connection, inspector):
+    """Persist one academic revision so every app instance can notice commits."""
+    connection.exec_driver_sql('''CREATE TABLE IF NOT EXISTS app_data_revision (
+        id INTEGER PRIMARY KEY CHECK (id = 1), revision INTEGER NOT NULL DEFAULT 0)''')
+    connection.exec_driver_sql('INSERT OR IGNORE INTO app_data_revision (id, revision) VALUES (1, 0)')
+    tables = set(inspector.get_table_names())
+    for table in ACADEMIC_SYNC_TABLES:
+        if table not in tables:
+            continue
+        for operation in ('INSERT', 'UPDATE', 'DELETE'):
+            connection.exec_driver_sql(f'''CREATE TRIGGER IF NOT EXISTS academic_revision_{table}_{operation.lower()}
+                AFTER {operation} ON {table}
+                BEGIN UPDATE app_data_revision SET revision = revision + 1 WHERE id = 1; END''')
+
+
+def migrate_department_schedule_tables(connection):
+    """Add optional department/current-semester preferences without backfills."""
+    from models import BatchScheduleTarget, DepartmentScheduleConfig
+    BatchScheduleTarget.__table__.create(connection, checkfirst=True)
+    DepartmentScheduleConfig.__table__.create(connection, checkfirst=True)
+
+
 def migrate_database():
     with engine.begin() as connection:
         inspector = inspect(connection)
@@ -581,6 +625,9 @@ def migrate_database():
         migrate_course_offerings(connection, inspector)
         migrate_teacher_accounts_table(connection, inspector)
         migrate_schedule_settings(connection, inspector)
+        migrate_routine_teacher_guards(connection)
+        migrate_department_schedule_tables(connection)
+        migrate_academic_change_tracking(connection, inspector)
 
 
 def init_db():

@@ -3,7 +3,7 @@ from datetime import date
 from sqlalchemy.exc import SQLAlchemyError
 from academic_hierarchy import AcademicHierarchy
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -142,6 +142,8 @@ class DepartmentBatchSetupPage(QWidget):
     Top: Unified setup/input card with linked selection (Dept -> Batch -> Semester).
     Bottom: Full-width combined table showing the academic hierarchy.
     """
+
+    structure_changed = Signal()
 
     def __init__(self):
         super().__init__()
@@ -1073,6 +1075,7 @@ class DepartmentBatchSetupPage(QWidget):
         if hasattr(self, 'hierarchy') and self.hierarchy.selected_key == (kind,key):
             self.hierarchy.close_editor()
         self.load_all_data()
+        self.structure_changed.emit()
 
     def delete_selected_item(self):
         selected_rows = self.table.selectionModel().selectedRows()
@@ -1117,6 +1120,7 @@ class DepartmentBatchSetupPage(QWidget):
                 self.reset_semester_form()
 
             self.load_all_data()
+            self.structure_changed.emit()
             QMessageBox.information(self, "Deleted", "Semester deleted successfully.")
 
         elif item_type == "batch":
@@ -1145,6 +1149,7 @@ class DepartmentBatchSetupPage(QWidget):
                 self.reset_batch_form()
 
             self.load_all_data()
+            self.structure_changed.emit()
             QMessageBox.information(self, "Deleted", f"Batch '{batch.name}' deleted successfully.")
 
         elif item_type == "department":
@@ -1176,6 +1181,7 @@ class DepartmentBatchSetupPage(QWidget):
                 self.reset_department_form()
 
             self.load_all_data()
+            self.structure_changed.emit()
             QMessageBox.information(self, "Deleted", f"Department '{dept.code}' deleted successfully.")
 
     # ──────────────────────────────────────────────────────────────────────────
@@ -1215,6 +1221,7 @@ class DepartmentBatchSetupPage(QWidget):
         QMessageBox.information(self, "Success", msg)
         self.reset_semester_form()
         self.load_all_data()
+        self.structure_changed.emit()
 
     def reset_semester_form(self):
         self.editing_sem_id = None
@@ -1262,6 +1269,7 @@ class DepartmentBatchSetupPage(QWidget):
         QMessageBox.information(self, "Success", msg)
         self.reset_batch_form()
         self.load_all_data()
+        self.structure_changed.emit()
 
     def reset_batch_form(self):
         self.editing_batch_id = None
@@ -1294,6 +1302,7 @@ class DepartmentBatchSetupPage(QWidget):
         QMessageBox.information(self, "Success", msg)
         self.reset_department_form()
         self.load_all_data()
+        self.structure_changed.emit()
 
     def reset_department_form(self):
         self.editing_dept_id = None

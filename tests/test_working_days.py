@@ -245,7 +245,7 @@ class TestWorkingDays(IsolatedDBTestCase):
         lab_entries = sorted((entry for entry in entries if entry.course_offering_id == self.lab_offering), key=lambda entry: entry.slot_number)
         self.assertEqual(lab_entries[0].day_of_week, lab_entries[1].day_of_week)
         self.assertEqual(lab_entries[0].slot_number + 1, lab_entries[1].slot_number)
-        self.assertNotEqual((lab_entries[0].slot_number, lab_entries[1].slot_number), (4, 5))
+        self.assertTrue(all(e.end_time <= time(13) or e.start_time >= time(13,30) for e in lab_entries))
         routine_plan_service.publish_routine_plan(self.plan)
         snapshots = (routine_pdf_snapshot(self.plan), teacher_pdf_snapshot(self.teacher), room_pdf_snapshot(self.room))
         for snapshot in snapshots:

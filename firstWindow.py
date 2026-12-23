@@ -1,10 +1,13 @@
 import sys
+from sqlalchemy.exc import SQLAlchemyError
+from data_sync import AcademicDataWatcher, capture_view_state
 
 from PySide6.QtCore import (
     QEasingCurve,
     QParallelAnimationGroup,
     QPropertyAnimation,
     QSize,
+    QTimer,
     Qt,
 )
 from PySide6.QtGui import QFontMetrics, QIcon
@@ -49,6 +52,8 @@ from teacher_auth_page import create_teacher_auth_page
 class MainWindow(QWidget):
     def __init__(self):
         super().__init__()
+        from theme_manager import install_theme
+        self.theme_manager = install_theme()
         install_responsive_ui()
         # Ensure per-user data directory exists
         self.data_dir = get_data_dir()
@@ -62,7 +67,7 @@ class MainWindow(QWidget):
         self.setWindowTitle(APP_NAME)
         QApplication.instance().setApplicationName(APP_NAME)
         QApplication.instance().setApplicationVersion(app_metadata.APP_VERSION)
-        logo_path = get_logo_path("dark")
+        logo_path = get_logo_path()
         if logo_path.exists():
             self.setWindowIcon(QIcon(str(logo_path)))
         self.resize(1120, 720)
@@ -74,6 +79,8 @@ class MainWindow(QWidget):
         self._current_teacher = None
         self._navigation_account_id = None
         self._setup_ui()
+        self._database_watcher = AcademicDataWatcher(self)
+        self._database_watcher.changed.connect(self._on_database_changed)
         prepare_page(self)
         QApplication.instance()._responsive_ui.fonts_changed.connect(self._sync_sidebar_width)
         self._sync_sidebar_width()
@@ -102,9 +109,13 @@ class MainWindow(QWidget):
         self.about_page = AboutPage()
         self.about_page_id = self.pages.addWidget(scroll_page(self.about_page))
 
-        self.academic_data_page.schedule_settings_page.settings_saved.connect(
-            self._schedule_settings_changed
-        )
+        self._syncing_academic_data = False
+        self._academic_sync_epoch = 0
+        self._academic_sync_timer = QTimer(self)
+        self._academic_sync_timer.setSingleShot(True)
+        self._academic_sync_timer.timeout.connect(lambda: self._sync_academic_data('all'))
+        self.academic_data_page.data_changed.connect(self._sync_academic_data)
+        self.generate_page.assignments_changed.connect(self._refresh_offering_assignments)
 
         self.teacher_auth_page.auth_changed.connect(self.overview_page.set_teacher)
         self.teacher_auth_page.auth_changed.connect(self.routines_page.set_account)
@@ -177,7 +188,7 @@ class MainWindow(QWidget):
             QToolButton:hover { background: #111D30; }
             QToolButton:focus { border-color: #6860F5; }
         """)
-        logo_path = get_logo_path("dark")
+        logo_path = get_logo_path()
         self._sidebar_icon.setIcon(QIcon(str(logo_path)) if logo_path.exists() else outline_icon('calendar'))
         self._sidebar_icon.clicked.connect(self._expand_sidebar_from_logo)
         toggle_row.addWidget(self._sidebar_icon)
@@ -252,6 +263,11 @@ class MainWindow(QWidget):
         footer_layout.setContentsMargins(12, 0, 12, 16)
         footer_layout.setSpacing(6)
         self._sidebar_footer = footer
+        self.theme_button = QPushButton()
+        self.theme_button.setObjectName('themeToggle')
+        self.theme_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.theme_button.clicked.connect(self.theme_manager.toggle)
+        footer_layout.addWidget(self.theme_button)
         about_button = QPushButton("About")
         about_button.setIcon(outline_icon("info"))
         about_button.setCheckable(True)
@@ -337,6 +353,7 @@ class MainWindow(QWidget):
 
         if self._sidebar_anim is not None:
             self._sidebar_anim.stop()
+            self._sidebar_anim.deleteLater()
 
         anim_min = QPropertyAnimation(self.sidebar, b"minimumWidth", self)
         anim_min.setDuration(220)
@@ -387,6 +404,7 @@ class MainWindow(QWidget):
         )
 
         self._sidebar_toggle_btn.setVisible(not collapsed)
+        self._refresh_theme_button()
 
         collapsed_btn_style = """
             QPushButton {
@@ -420,6 +438,27 @@ class MainWindow(QWidget):
 
         self._update_auth_status(self._current_teacher)
 
+    def _refresh_theme_button(self):
+        light = self.theme_manager.name == 'light'
+        caption = 'Dark mode' if light else 'Light mode'
+        self.theme_button.setText('' if self._sidebar_collapsed else caption)
+        self.theme_button.setToolTip(f'Switch to {caption.lower()}')
+        self.theme_button.setAccessibleName(f'Switch to {caption.lower()}')
+        # Clear cached icon metadata because the action itself changes.
+        self.theme_button.setProperty('outlineName', 'moon' if light else 'sun')
+        self.theme_button.setProperty('outlineColor', SECONDARY)
+        self.theme_manager.refresh_button_icon(self.theme_button)
+
+    def refresh_theme(self):
+        if not hasattr(self, 'theme_button'):
+            return
+        self._refresh_theme_button()
+        path = get_logo_path()
+        if path.exists():
+            icon = QIcon(str(path))
+            self.setWindowIcon(icon)
+            self._sidebar_icon.setIcon(icon)
+
     def _navigate_after_login(self, teacher):
         account_id = getattr(teacher, 'id', None)
         previous_id = self._navigation_account_id
@@ -427,12 +466,63 @@ class MainWindow(QWidget):
         if account_id is not None and account_id != previous_id:
             self._navigate_to(0)
 
-    def _schedule_settings_changed(self) -> None:
-        if self.generate_page.pages.currentIndex() == 1:
-            self.generate_page.load_selected_grid()
+    def _refresh_offering_assignments(self):
+        self._sync_academic_data('offerings')
+
+    def _on_database_changed(self):
+        if self._can_access_page(1):
+            self._sync_academic_data('all')
         else:
-            self.generate_page.grid.reload_slots()
-        self.overview_page.refresh_dashboard_data()
+            self.overview_page.refresh_dashboard_data()
+            self.routines_page.refresh_routines()
+
+    def _sync_academic_data(self, kind='all'):
+        """Reload dependent caches after a successful academic-data commit."""
+        if not self._can_access_page(1):
+            return
+        table = self.generate_page.grid.table
+        if (self._syncing_academic_data or table.drag_running
+                or any(card.drag_running for card in self.generate_page.shelf.cards_by_id.values())):
+            self._academic_sync_timer.start(50)
+            return
+        self._academic_sync_timer.stop()
+        self._syncing_academic_data = True
+        self._academic_sync_epoch += 1
+        epoch = self._academic_sync_epoch
+        watcher = getattr(self, '_database_watcher', None)
+        token = watcher.capture_token() if watcher else None
+        restore = capture_view_state(self)
+        try:
+            if kind in ('structure', 'all'):
+                for index, loader in ((1, 'load_teachers'), (2, 'load_courses'), (4, 'load_rooms')):
+                    page = self.academic_data_page.tabs.widget(index).widget()
+                    page.load_departments()
+                    getattr(page, loader)()
+            if kind == 'all':
+                self.academic_data_page.tabs.widget(0).widget().load_all_data()
+            offering_page = self.academic_data_page.tabs.widget(3).widget()
+            offering_page.load_reference_data()
+            offering_page.load_semester_options()
+            offering_page.load_offerings()
+            if self.generate_page.refresh_plans():
+                if self.generate_page.selected_plan_id is not None:
+                    self.generate_page.load_selected_grid()
+                elif kind in ('schedule', 'all'):
+                    self.generate_page.grid.reload_slots()
+            self.routines_page.refresh_routines()
+            self.overview_page.refresh_dashboard_data()
+        except (ValueError, SQLAlchemyError) as error:
+            QMessageBox.warning(self, 'Refresh incomplete',
+                                f'Changes were saved, but some views could not refresh: {error}')
+        finally:
+            self._syncing_academic_data = False
+            if watcher:
+                watcher.acknowledge(token)
+            restore()
+            QTimer.singleShot(0, self, lambda: restore() if self._academic_sync_epoch == epoch else None)
+
+    def _schedule_settings_changed(self) -> None:
+        self._sync_academic_data('schedule')
 
     def _reload_after_restore(self) -> None:
         """Reload page data safely after a database restore and session invalidation."""
@@ -556,6 +646,15 @@ class MainWindow(QWidget):
         if target is None:
             return
 
+        if self._page_anim is not None:
+            self._page_anim.stop()
+            previous_effect = self._page_anim.targetObject()
+            if previous_effect is not None:
+                previous_page = previous_effect.parent()
+                if previous_page is not None and previous_page.graphicsEffect() is previous_effect:
+                    previous_page.setGraphicsEffect(None)
+            self._page_anim.deleteLater()
+
         # Prepare opacity effect on target before switching
         effect = QGraphicsOpacityEffect(target)
         target.setGraphicsEffect(effect)
@@ -583,10 +682,19 @@ class MainWindow(QWidget):
         if answer == QMessageBox.StandardButton.Yes:
             self.close()
 
+    def closeEvent(self, event):
+        timer = getattr(self, '_academic_sync_timer', None)
+        if timer:
+            timer.stop()
+        watcher = getattr(self, '_database_watcher', None)
+        if watcher:
+            watcher.close()
+        super().closeEvent(event)
+
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
-    logo_path = get_logo_path("dark")
+    logo_path = get_logo_path()
     if logo_path.exists():
         app.setWindowIcon(QIcon(str(logo_path)))
     app.setStyleSheet(APP_STYLE)

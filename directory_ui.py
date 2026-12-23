@@ -1,4 +1,5 @@
 """Shared directory presentation around each page's existing CRUD handlers."""
+from styles import themed_color
 from PySide6.QtCore import QEvent, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
@@ -29,13 +30,13 @@ class DirectoryDelegate(QStyledItemDelegate):
             rect = option.rect.adjusted(8, 7, -8, -7)
             painter.save()
             # Cover only the text area; preserve the native row selection background.
-            painter.fillRect(rect, QColor(ACCENT_DIM if option.state & QStyle.StateFlag.State_Selected else '#1B293E'))
+            painter.fillRect(rect, themed_color(ACCENT_DIM if option.state & QStyle.StateFlag.State_Selected else '#1B293E', 'surface'))
             width = min(rect.width(), option.fontMetrics.horizontalAdvance(text) + 18)
             pill = QRectF(rect.x(), rect.center().y()-12, width, 24)
-            painter.setPen(QPen(QColor(BORDER), 1))
-            painter.setBrush(QColor(BG_INSET))
+            painter.setPen(QPen(themed_color(BORDER, "border"), 1))
+            painter.setBrush(themed_color(BG_INSET, "surface"))
             painter.drawRoundedRect(pill, 6, 6)
-            painter.setPen(QColor(SECONDARY))
+            painter.setPen(themed_color(SECONDARY, "text"))
             painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, option.fontMetrics.elidedText(text, Qt.TextElideMode.ElideRight, max(0,width-12)))
             painter.restore()
             return
@@ -51,14 +52,14 @@ class DirectoryDelegate(QStyledItemDelegate):
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             center = option.rect.topLeft() + type(option.rect.topLeft())(25, option.rect.height()//2)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(ACCENT_DIM))
+            painter.setBrush(themed_color(ACCENT_DIM, "surface"))
             painter.drawEllipse(center, 14, 14)
             words = text.split()
             initials = ''.join(word[0] for word in (words[:1]+words[-1:] if len(words)>1 else words))[:2].upper()
-            painter.setPen(QColor(SECONDARY))
+            painter.setPen(themed_color(SECONDARY, "text"))
             painter.drawText(QRectF(center.x()-14,center.y()-14,28,28), Qt.AlignmentFlag.AlignCenter, initials)
             rect = option.rect.adjusted(48, 0, -10, 0)
-            painter.setPen(QColor(TEXT))
+            painter.setPen(themed_color(TEXT, "text"))
             painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter, option.fontMetrics.elidedText(text, Qt.TextElideMode.ElideRight, rect.width()))
             painter.restore()
             return
@@ -143,6 +144,7 @@ class DirectoryController(QWidget):
         table.verticalHeader().hide()
         table.installEventFilter(self)
         page.directory = self
+        self.filters.bind_layout(root)
         self.refresh()
 
     def add(self):

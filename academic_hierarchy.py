@@ -1,4 +1,5 @@
 """Department/batch hierarchy and contextual editors over the existing setup page."""
+from ui_components import IconLabel
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import (
@@ -40,9 +41,8 @@ def structure_badge(text, *, code=False, semester=False):
 
 
 def row_icon(name, size=24):
-    widget = QLabel()
+    widget = IconLabel(name, size, '#C2D1E5')
     widget.setFixedSize(size + 2, size + 2)
-    widget.setPixmap(outline_icon(name, '#C2D1E5').pixmap(size, size))
     return widget
 
 
@@ -326,6 +326,7 @@ class AcademicHierarchy(QWidget):
         for button in (page.cancel_sem_btn,page.cancel_batch_btn,page.cancel_dept_btn):
             button.clicked.connect(self.close_editor)
         page.hierarchy = self
+        self.filters.bind_layout(layout)
         self.set_view(0)
 
     def set_view(self, index):
@@ -483,7 +484,7 @@ class AcademicHierarchy(QWidget):
         empty = visible==0 and mode!=3
         self.empty.setVisible(empty)
         self.empty_add.setVisible(not self.page.department_records)
-        self.empty_text.setText('No departments yet. Add a department to start your academic structure.' if not self.page.department_records else 'No matching records. Use Clear filters to reset.')
+        self.empty_text.setText('No departments yet. Add a department to start your academic structure.' if not self.page.department_records else 'No matching records. Use Clear All to reset.')
         for table_row in range(self.page.table.rowCount()):
             item = self.page.table.item(table_row,0)
             data = item.data(Qt.ItemDataRole.UserRole) if item else None

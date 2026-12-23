@@ -13,6 +13,13 @@ ROOM_TYPES = {
 }
 
 
+def room_supports_course(room, category):
+    """Labs can use the shared classrooms as well as dedicated Lab rooms."""
+    if category == 'Lab':
+        return room.room_type in {'Lab', 'Classroom'}
+    return room.room_type != 'Lab'
+
+
 def clean_room_values(
     building_name: str,
     room_name: str,

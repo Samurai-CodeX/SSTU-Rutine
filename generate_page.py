@@ -1,6 +1,7 @@
 import json
 from datetime import date
 
+from styles import themed_color
 from PySide6.QtCore import QEvent, QMimeData, QPoint, Qt, Signal, QTimer
 from PySide6.QtGui import QColor, QDrag, QFont, QFontMetrics, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
@@ -316,14 +317,14 @@ class DraggableOfferingCard(QFrame):
         pixmap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setBrush(QColor(BG_INSET))
-        painter.setPen(QPen(QColor(ACCENT), 1))
+        painter.setBrush(themed_color(BG_INSET,"surface"))
+        painter.setPen(QPen(themed_color(ACCENT,"border"), 1))
         painter.drawRoundedRect(1, 1, width - 2, height - 2, 8, 8)
         painter.setFont(font)
         for index, value in enumerate((self.offering_data["course_code"],
                                        f"{self.offering_data['teacher_code']} · {self.offering_data['teacher_name']}",
                                        self.offering_data["course_category"])):
-            painter.setPen(QColor(TEXT if index == 0 else SECONDARY))
+            painter.setPen(themed_color(TEXT if index == 0 else SECONDARY))
             painter.drawText(12, 12 + metrics.ascent() + index * metrics.height(),
                              metrics.elidedText(value, Qt.TextElideMode.ElideRight, width - 24))
         painter.end()
@@ -362,6 +363,12 @@ class OfferingShelfWidget(QWidget):
             " background-color: transparent; border: none;"
         )
         h_layout.addWidget(title)
+
+        self.context_label = WrappingLabel()
+        self.context_label.setStyleSheet(
+            'color: #94a3b8; font-size: 11px; background: transparent; border: none;'
+        )
+        h_layout.addWidget(self.context_label)
 
         self.counter_label = QLabel("0 offerings")
         self.counter_label.setWordWrap(True)
@@ -471,10 +478,13 @@ class OfferingShelfWidget(QWidget):
 
 
 class GeneratePage(QWidget):
+    assignments_changed = Signal()
+
     def __init__(self):
         super().__init__()
 
         self.selected_plan_id = None
+        self._department_plan_ids = []
         self.plan_records = {}
         self.department_records = {}
         self.batch_records = {}
@@ -510,6 +520,12 @@ class GeneratePage(QWidget):
         description.setWordWrap(True)
         description.setStyleSheet(INFO_STYLE)
         layout.addWidget(description)
+
+        self.department_auto_button = QPushButton('Department Auto-Schedule…')
+        self.department_auto_button.setStyleSheet(SECONDARY_BUTTON_STYLE)
+        self.department_auto_button.setToolTip('Schedule all selected running batches together, with shared teacher and room checks.')
+        self.department_auto_button.clicked.connect(self.open_department_scheduler)
+        layout.addWidget(self.department_auto_button)
 
         group = QGroupBox("Create Batch Routine")
         group.setStyleSheet(CARD_STYLE)
@@ -626,6 +642,7 @@ class GeneratePage(QWidget):
             self.update_create_button
         )
 
+        self.plan_filters.bind_layout(layout)
         return scroll_page(page)
 
     def create_builder_page(self):
@@ -739,6 +756,28 @@ class GeneratePage(QWidget):
             font-size: 13px;
         """)
         layout.addWidget(self.plan_heading)
+        self.department_results = QWidget()
+        result_row = ResponsiveRow(self.department_results)
+        result_label = QLabel('Generated routine:')
+        self.department_routine_input = QComboBox()
+        self.department_routine_input.setAccessibleName('Open generated batch routine')
+        result_label.setBuddy(self.department_routine_input)
+        result_row.addWidget(result_label)
+        result_row.addWidget(self.department_routine_input, 1)
+        self.department_routine_input.currentIndexChanged.connect(self._open_department_routine)
+        self.department_results.hide()
+        layout.addWidget(self.department_results)
+        self.assignment_notice = QWidget()
+        notice_row = ResponsiveRow(self.assignment_notice)
+        self.assignment_message = WrappingLabel()
+        notice_row.addWidget(self.assignment_message,1)
+        self.sync_teachers_button = QPushButton('Sync teachers')
+        self.sync_teachers_button.setIcon(outline_icon('refresh'))
+        self.sync_teachers_button.setStyleSheet(SECONDARY_BUTTON_STYLE)
+        self.sync_teachers_button.clicked.connect(self.handle_sync_teachers)
+        notice_row.addWidget(self.sync_teachers_button)
+        self.assignment_notice.hide()
+        layout.addWidget(self.assignment_notice)
 
         # Horizontal Workspace: Grid on Left, Offerings Shelf on Right
         workspace = ResponsiveRow(breakpoint=WIDE)
@@ -1102,6 +1141,7 @@ class GeneratePage(QWidget):
         self.update_create_button()
 
     def update_create_button(self):
+        self.department_auto_button.setEnabled(admin_browsing() and self.department_input.currentData() is not None)
         self.create_button.setEnabled(
             self.semester_input.currentData() is not None
         )
@@ -1217,6 +1257,8 @@ class GeneratePage(QWidget):
         self.load_selected_grid()
 
     def load_selected_grid(self):
+        self.assignment_notice.hide()
+        self._refresh_department_routine_choices()
         self.grid.plan_id = self.selected_plan_id
         self.grid.reload_slots()
 
@@ -1229,6 +1271,7 @@ class GeneratePage(QWidget):
         )
 
         if plan is None or semester is None or batch is None:
+            self.shelf.context_label.clear()
             self.grid.filters.set_records([])
             self.shelf.update_offerings([])
             self.plan_heading.setText("No valid Batch routine is open.")
@@ -1239,6 +1282,9 @@ class GeneratePage(QWidget):
 
         department = self.department_records.get(plan.department_id)
         department_code = department.code if department else "Unknown"
+        self.shelf.context_label.setText(
+            f'{department_code} · {batch.name} · {semester_name(semester)}'
+        )
 
         is_draft = plan.status == "Draft"
         status_badge = "Draft" if is_draft else "Published (Locked — Return to Draft to edit)"
@@ -1265,11 +1311,18 @@ class GeneratePage(QWidget):
             rooms = {item.id: item for item in get_rooms()}
             stats = get_semester_offering_stats(plan.id, plan.semester_id)
             self.shelf.update_offerings(stats)
-        except SQLAlchemyError as error:
-            self.selection_label.setText(
-                f"Could not load routine classes: {error}"
-            )
+        except (ValueError,SQLAlchemyError) as error:
+            self.selection_label.setText(f"Could not load routine classes: {error}")
             return False
+
+        mismatches = sum(getattr(entry,'stored_teacher_id',entry.teacher_id)!=entry.teacher_id for entry in entries)
+        self.assignment_notice.setVisible(bool(mismatches))
+        self.sync_teachers_button.setEnabled(is_draft and bool(mismatches))
+        self.assignment_message.setText(
+            f'{mismatches} saved teacher assignment(s) differ from Course Offerings. '
+            'The grid shows the offering teachers. '+
+            ('Sync teachers to update saved assignments without moving classes.' if is_draft else
+             'Return to Draft, then sync teachers to update the saved assignments.'))
 
         columns = {
             slot.number: column for column, slot in enumerate(self.grid.slots)
@@ -1397,6 +1450,63 @@ class GeneratePage(QWidget):
 
         return True
 
+    def handle_sync_teachers(self):
+        from offering_assignment_service import sync_plan_teachers
+        if self.selected_plan_id is None:
+            return
+        try:
+            count = sync_plan_teachers(self.selected_plan_id)
+        except (ValueError,SQLAlchemyError) as error:
+            QMessageBox.warning(self,'Cannot Sync Teachers',str(error))
+            return
+        self.load_selected_grid()
+        self.selection_label.setText(f'Synced {count} teacher assignment(s) from Course Offerings. Class times and rooms were preserved.')
+        self.assignments_changed.emit()
+
+    def open_department_scheduler(self):
+        from department_schedule_dialog import DepartmentScheduleDialog
+        try:
+            dialog = DepartmentScheduleDialog(self.department_input.currentData(),self.session_input.text(),self)
+            dialog.scheduled.connect(self._department_scheduled)
+            dialog.exec()
+        except (ValueError,AuthError,SQLAlchemyError) as error:
+            QMessageBox.warning(self,'Department Auto-Schedule',str(error))
+
+    def _department_scheduled(self,result):
+        if not result.get('success'):
+            return
+        self._department_plan_ids = list(result.get('plan_ids', []))
+        if self.selected_plan_id not in self._department_plan_ids:
+            self.selected_plan_id = next(iter(self._department_plan_ids), None)
+        if self.refresh_plans() and self.selected_plan_id in self.plan_records:
+            self.pages.setCurrentIndex(1)
+            self.load_selected_grid()
+            self.selection_label.setText(result['message'])
+        self.assignments_changed.emit()
+
+    def _refresh_department_routine_choices(self):
+        self._department_plan_ids = [plan_id for plan_id in self._department_plan_ids
+                                     if plan_id in self.plan_records]
+        picker = self.department_routine_input
+        picker.blockSignals(True)
+        picker.clear()
+        for plan_id in self._department_plan_ids:
+            plan = self.plan_records[plan_id]
+            semester = self.semester_records.get(plan.semester_id)
+            batch = self.batch_records.get(semester.batch_id) if semester else None
+            label = f'{batch.name} · {semester_name(semester)}' if batch and semester else plan.name
+            picker.addItem(label, plan_id)
+        picker.setCurrentIndex(picker.findData(self.selected_plan_id))
+        picker.blockSignals(False)
+        self.department_results.setVisible(len(self._department_plan_ids) > 1
+                                           and self.selected_plan_id in self._department_plan_ids)
+
+    def _open_department_routine(self):
+        plan_id = self.department_routine_input.currentData()
+        if plan_id is not None and plan_id != self.selected_plan_id:
+            self.selected_plan_id = plan_id
+            self.load_selected_grid()
+
     def handle_auto_schedule(self):
         plan = self.plan_records.get(self.selected_plan_id)
         if plan is None or plan.status != "Draft":
@@ -1407,7 +1517,7 @@ class GeneratePage(QWidget):
             "Auto-Schedule Routine",
             "Automatically allocate slots for all course offerings?\n\n"
             "• Respects teacher, room and batch conflict rules.\n"
-            "• Preserves consecutive slots without crossing lunch break.\n"
+            "• Keeps consecutive teaching slots together, pausing across lunch when needed.\n"
             "• Existing slots in this draft routine will be re-optimized.\n\n"
             "Continue?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -1423,7 +1533,7 @@ class GeneratePage(QWidget):
             if result["success"]:
                 QMessageBox.information(
                     self,
-                    "Auto-Schedule Complete",
+                    "Auto-Schedule Complete" if result['placed_sessions'] == result['total_sessions'] else "Some Sessions Still Pending",
                     f"{result['message']}\n\n"
                     "You can now drag and drop any class card on the grid to fine-tune the routine!",
                 )
@@ -1475,9 +1585,9 @@ class GeneratePage(QWidget):
                 target_day=dst_day,
                 target_slot=dst_slot,
             )
-            self.load_selected_grid()
+            self._refresh_after_drop()
             self.selection_label.setText(
-                f"✅ Successfully moved/swapped session to {dst_day} Slot {dst_slot}!"
+                f"✅ Moved/swapped sessions. Following classes were shifted later on the same day where needed."
             )
         except Exception as error:
             self.selection_label.setText(f"⚠️ Cannot move: {error}")
@@ -1521,12 +1631,11 @@ class GeneratePage(QWidget):
             self._refresh_after_drop()
             action = "Moved" if options["mode"] == "move" else "Placed"
             self.selection_label.setText(
-                f"{action} one session on {dst_day}, Slot {dst_slot}.\n{self.shelf.counter_label.text()}"
+                f"{action} one session on {dst_day}; following classes adjusted where needed.\n{self.shelf.counter_label.text()}"
             )
             return True
         except (ValueError, AuthError, SQLAlchemyError) as error:
             self.selection_label.setText(f"Cannot drop offering: {error}")
-            QMessageBox.warning(self, "Cannot Drop Offering", str(error))
             return False
 
     def _refresh_after_drop(self):

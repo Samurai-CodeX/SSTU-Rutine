@@ -1,5 +1,5 @@
 from directory_ui import DirectoryController
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QWidget,
@@ -39,6 +39,8 @@ from styles import (
 
 
 class CourseDataPage(QWidget):
+    courses_changed = Signal()
+
     def __init__(self):
         super().__init__()
 
@@ -471,6 +473,7 @@ class CourseDataPage(QWidget):
             "Course Deleted",
             "Course deleted successfully.",
         )
+        self.courses_changed.emit()
 
     def save_course(self):
         department_id = (
@@ -545,6 +548,7 @@ class CourseDataPage(QWidget):
 
         self.reset_form()
         self.load_courses()
+        self.courses_changed.emit()
 
     def reset_form(self):
         self.selected_course_id = None

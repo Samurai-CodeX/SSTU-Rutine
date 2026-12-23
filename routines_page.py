@@ -33,7 +33,7 @@ from teacher_service import get_teachers
 from filter_toolbar import FilterToolbar
 from filter_records import PLAN_FILTERS, plan_records as plan_filter_records
 from routine_entry_service import get_routine_entries
-from schedule_service import DEFAULT_WORKING_DAYS, get_working_days
+from schedule_service import DEFAULT_WORKING_DAYS, get_working_days, consecutive_teaching_times
 from routine_plan_service import (
     delete_routine_plan,
     get_routine_plans,
@@ -160,6 +160,7 @@ class RoutinesPage(QWidget):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setStyleSheet(INFO_STYLE)
         layout.addWidget(self.status)
+        self.filters.bind_layout(layout)
         self.set_account(self._current_account)
         prepare_page(self)
 
@@ -556,7 +557,7 @@ def routine_pdf_snapshot(plan_id):
                 )
             offering = session.get(CourseOffering, entry.course_offering_id)
             course = session.get(Course, offering.course_id) if offering else None
-            teacher = session.get(Teacher, entry.teacher_id)
+            teacher = session.get(Teacher, offering.teacher_id) if offering else None
             room = session.get(Room, entry.room_id) if entry.room_id else None
             if course is None or teacher is None or offering.semester_id != plan.semester_id:
                 raise ValueError("A saved class has missing or inconsistent Course/Teacher data.")
@@ -576,6 +577,7 @@ def routine_pdf_snapshot(plan_id):
                 "teacher": teacher.code,
                 "room": room_text,
                 "offering_id": entry.course_offering_id,
+                "consecutive_slots": offering.consecutive_slots,
                 "is_lab": course.course_category == "Lab",
             }
             legend[(course.id, teacher.id)] = (
@@ -625,10 +627,12 @@ def teacher_pdf_snapshot(teacher_id: int, plan_ids: list[int] | None = None):
         stmt = (
             select(RoutineEntry, RoutinePlan)
             .join(RoutinePlan, RoutinePlan.id == RoutineEntry.routine_plan_id)
-            .where(RoutineEntry.teacher_id == teacher_id)
+            .join(CourseOffering,CourseOffering.id==RoutineEntry.course_offering_id)
+            .where(CourseOffering.teacher_id == teacher_id)
         )
         if acc.role != ROLE_ADMIN:
-            stmt = stmt.where(RoutinePlan.status == "Published")
+            from routine_conflicts import resource_plan_ids
+            stmt = stmt.where(RoutinePlan.status == "Published",RoutinePlan.id.in_(resource_plan_ids()))
         elif plan_ids is not None:
             if not plan_ids:
                 stmt = stmt.where(RoutinePlan.id == -1)
@@ -654,6 +658,8 @@ def teacher_pdf_snapshot(teacher_id: int, plan_ids: list[int] | None = None):
                     "settings before previewing or exporting this timetable."
                 )
             offering = session.get(CourseOffering, entry.course_offering_id)
+            if offering is None or offering.semester_id!=entry.semester_id or plan.semester_id!=entry.semester_id:
+                raise ValueError("A saved class uses a different-semester Course Offering. Correct its assignment before exporting.")
             course = session.get(Course, offering.course_id) if offering else None
             room = session.get(Room, entry.room_id) if entry.room_id else None
             semester = session.get(Semester, entry.semester_id)
@@ -678,6 +684,7 @@ def teacher_pdf_snapshot(teacher_id: int, plan_ids: list[int] | None = None):
                 "teacher": batch_tag,
                 "room": room_base,
                 "offering_id": entry.course_offering_id,
+                "consecutive_slots": offering.consecutive_slots,
                 "is_lab": course.course_category == "Lab",
             }
             legend[(course.id, teacher.id)] = (
@@ -763,8 +770,10 @@ def room_pdf_snapshot(room_id: int, plan_ids: list[int] | None = None):
                     "settings before previewing or exporting this room timetable."
                 )
             offering = session.get(CourseOffering, entry.course_offering_id)
+            if offering is None or offering.semester_id!=entry.semester_id or plan.semester_id!=entry.semester_id:
+                raise ValueError("A saved class uses a different-semester Course Offering. Correct its assignment before exporting.")
             course = session.get(Course, offering.course_id) if offering else None
-            teacher = session.get(Teacher, entry.teacher_id)
+            teacher = session.get(Teacher, offering.teacher_id) if offering else None
             semester = session.get(Semester, entry.semester_id)
             batch = session.get(Batch, semester.batch_id) if semester else None
             if course is None or teacher is None:
@@ -785,6 +794,7 @@ def room_pdf_snapshot(room_id: int, plan_ids: list[int] | None = None):
                 "teacher": teacher.code,
                 "room": batch_tag,
                 "offering_id": entry.course_offering_id,
+                "consecutive_slots": offering.consecutive_slots,
                 "is_lab": course.course_category == "Lab",
             }
             legend[(course.id, teacher.id)] = (
@@ -847,21 +857,23 @@ def _render_light_logo_png_bytes(size: int = 96) -> bytes | None:
 
 
 def build_routine_pdf(snapshot):
-    """Return an A4 landscape PDF formatted to fit strictly on 1 page."""
+    """Measure the complete vector layout, then draw exactly one readable page."""
     from io import BytesIO
     from pathlib import Path
     from xml.sax.saxutils import escape
     import reportlab
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_CENTER, TA_LEFT
-    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.pagesizes import A4, A3, A2, landscape
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
     from reportlab.platypus import (
-        SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle,
+        Image, Paragraph, Spacer, Table, TableStyle,
     )
     from config import APP_NAME
+    from app_metadata import DEVELOPER_CREDIT
+    from reportlab.pdfgen.canvas import Canvas
 
     font_dir = Path(reportlab.__file__).parent / "fonts"
     if "RoutineVera" not in pdfmetrics.getRegisteredFontNames():
@@ -891,14 +903,12 @@ def build_routine_pdf(snapshot):
             + ". Use English text for this version of PDF export."
         )
 
-    output = BytesIO()
-    width, height = landscape(A4)
-    # topMargin extended to 46 to accommodate the canvas-drawn header panel.
-    document = SimpleDocTemplate(
-        output, pagesize=(width, height),
-        leftMargin=25, rightMargin=25, topMargin=46, bottomMargin=22,
-        title=snapshot["name"], author=APP_NAME,
-    )
+    margin, top_margin, bottom_margin = 25, 18, 28
+    working_days = snapshot.get("working_days", DEFAULT_WORKING_DAYS)
+    columns = [(slot.start_time,"class",slot) for slot in snapshot["slots"]]
+    columns.append((snapshot["lunch_start"],"lunch",None))
+    columns.sort(key=lambda item:item[0])
+
     navy        = colors.HexColor("#12263d")
     accent      = colors.HexColor("#2563eb")   # vivid blue for accent stripe & underlines
     muted       = colors.HexColor("#52677b")
@@ -909,273 +919,383 @@ def build_routine_pdf(snapshot):
     lunch_bg    = colors.HexColor("#dde7ef")
     row_alt     = colors.HexColor("#f4f7fa")
 
-    styles = {
-        "title": ParagraphStyle(
-            "title", fontName="RoutineVeraBold", fontSize=14,
-            leading=17, alignment=TA_CENTER, textColor=navy, spaceAfter=1,
-        ),
-        "subtitle": ParagraphStyle(
-            "subtitle", fontName="RoutineVera", fontSize=8,
-            leading=11, alignment=TA_CENTER, textColor=muted, spaceAfter=0,
-        ),
-        "head": ParagraphStyle(
-            "head", fontName="RoutineVeraBold", fontSize=7.5,
-            leading=10, alignment=TA_CENTER, textColor=colors.white,
-        ),
-        "day": ParagraphStyle(
-            "day", fontName="RoutineVeraBold", fontSize=8.5,
-            leading=11, alignment=TA_CENTER, textColor=navy,
-        ),
-        "cell": ParagraphStyle(
-            "cell", fontName="RoutineVeraBold", fontSize=8,
-            leading=10, alignment=TA_CENTER, textColor=navy,
-        ),
-        "empty": ParagraphStyle(
-            "empty", fontName="RoutineVera", fontSize=9,
-            leading=11, alignment=TA_CENTER, textColor=light_muted,
-        ),
-        "lunch": ParagraphStyle(
-            "lunch", fontName="RoutineVeraBold", fontSize=7,
-            leading=9, alignment=TA_CENTER, textColor=muted,
-        ),
-        "legend_head": ParagraphStyle(
-            "legend_head", fontName="RoutineVeraBold", fontSize=7.8,
-            leading=10, alignment=TA_CENTER, textColor=colors.white,
-        ),
-        "legend_code": ParagraphStyle(
-            "legend_code", fontName="RoutineVeraBold", fontSize=7.8,
-            leading=10, alignment=TA_LEFT, textColor=navy,
-        ),
-        "legend_text": ParagraphStyle(
-            "legend_text", fontName="RoutineVera", fontSize=7.5,
-            leading=10, alignment=TA_LEFT, textColor=navy,
-        ),
-        "legend_teacher": ParagraphStyle(
-            "legend_teacher", fontName="RoutineVera", fontSize=7.5,
-            leading=10, alignment=TA_LEFT, textColor=muted,
-        ),
-    }
-
-    def paragraph(value, style="cell"):
-        return Paragraph(escape(str(value)).replace("\n", "<br/>"), styles[style])
-
-    def clock(value):
-        return value.strftime("%I:%M %p").lstrip("0")
-
-    def interval(start, end):
-        # Bold start time for better scanability
-        return f"<b>{clock(start)}</b><br/>{clock(end)}"
-
-    working_days = snapshot.get("working_days", DEFAULT_WORKING_DAYS)
-    story = []
-
-    # 1. Title + metadata (displayed inside a canvas-painted header panel)
-    story.append(paragraph(snapshot["name"], "title"))
-    meta_line = (
-        f"<b>Dept:</b> {escape(snapshot['department'])}"
-        f"  &nbsp;|&nbsp;  <b>Batch:</b> {escape(snapshot['batch'])}"
-        f"  &nbsp;|&nbsp;  <b>Semester:</b> {escape(snapshot['semester'])}"
-        f"  &nbsp;|&nbsp;  <b>Session:</b> {escape(snapshot['academic_session'])}"
-    )
-    story.append(Paragraph(meta_line, styles["subtitle"]))
-    story.append(Spacer(1, 6))
-
-    # 2. Main Routine Timetable (Single Table, Large and Prominent)
-    columns = [(slot.start_time, "class", slot) for slot in snapshot["slots"]]
-    columns.append((snapshot["lunch_start"], "lunch", None))
-    columns.sort(key=lambda item: item[0])
-
-    header = [paragraph("DAY / TIME", "head")]
-    for _, kind, slot in columns:
-        label = (
-            interval(snapshot["lunch_start"], snapshot["lunch_end"])
-            if kind == "lunch" else interval(slot.start_time, slot.end_time)
-        )
-        header.append(Paragraph(label, styles["head"]))
-    rows = [header]
-
-    for day in working_days:
-        row = [paragraph(day[:3].upper(), "day")]
-        for _, kind, slot in columns:
-            if kind == "lunch":
-                row.append(Paragraph("LUNCH<br/>BREAK", styles["lunch"]))
-                continue
-            cell = snapshot["cells"].get((day, slot.number))
-            if cell:
-                short = cell.get("short_name", "")
-                if short:
-                    code_part = f"<b>{escape(cell['code'])}</b> &nbsp;<font color='#2563eb' size='7'><b>({escape(short)})</b></font>"
-                else:
-                    code_part = f"<b>{escape(cell['code'])}</b>"
-                parts = [code_part]
-                if cell.get("teacher"):
-                    parts.append(f'<font color="#52677b">{escape(cell["teacher"])}</font>')
-                room = cell.get("room", "")
-                if room and room != "Room not assigned":
-                    parts.append(f'<font size="7" color="#6b7f93"><i>{escape(room)}</i></font>')
-                row.append(Paragraph("<br/>".join(parts), styles["cell"]))
-            else:
-                row.append(paragraph("\u2014", "empty"))
-        rows.append(row)
-
-    day_col_width = 46
-    lunch_columns = [i + 1 for i, (_, kind, _) in enumerate(columns) if kind == "lunch"]
-    lunch_width = 50
-    class_count = len(columns) - len(lunch_columns)
-    available = width - 50
-    class_width = (available - day_col_width - lunch_width * len(lunch_columns)) / max(class_count, 1)
-    col_widths = [day_col_width] + [lunch_width if kind == "lunch" else class_width for _, kind, _ in columns]
-
-    routine_table = Table(
-        rows,
-        colWidths=col_widths,
-        repeatRows=1,
-        hAlign="CENTER",
-        minRowHeights=[28] + [50] * len(working_days),
-    )
-    table_commands = [
-        # Header
-        ("BACKGROUND",    (0, 0), (-1, 0), navy),
-        ("LINEBELOW",     (0, 0), (-1, 0), 2.0, accent),        # vivid accent underline
-        # Grid
-        ("GRID",          (0, 0), (-1, -1), 0.4, border),
-        # Day column: coloured background + thicker right border
-        ("BACKGROUND",    (0, 1), (0, -1), day_bg),
-        ("LINEAFTER",     (0, 0), (0, -1), 1.0, border_dark),
-        # Alignment & padding
-        ("VALIGN",        (0, 0), (-1, -1), "MIDDLE"),
-        ("LEFTPADDING",   (0, 0), (-1, -1), 5),
-        ("RIGHTPADDING",  (0, 0), (-1, -1), 5),
-        ("TOPPADDING",    (0, 0), (-1, -1), 4),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-        # Alternating row colours
-        ("ROWBACKGROUNDS",(0, 1), (-1, -1), [colors.white, row_alt]),
-    ]
-    for column in lunch_columns:
-        table_commands += [
-            ("BACKGROUND", (column, 1), (column, -1), lunch_bg),
-            ("LINEBEFORE", (column, 0), (column, -1), 0.8, border_dark),
-            ("LINEAFTER",  (column, 0), (column, -1), 0.8, border_dark),
-        ]
-
-    # Merge consecutive Lab slots on the same day (without crossing lunch)
-    lab_bg = colors.HexColor("#e0f2fe")
-    for row_idx, day in enumerate(working_days, start=1):
-        col_idx = 1
-        while col_idx <= len(columns):
-            _, kind, slot = columns[col_idx - 1]
-            if kind == "lunch" or slot is None:
-                col_idx += 1
-                continue
-            cell = snapshot["cells"].get((day, slot.number))
-            if cell and cell.get("is_lab") and cell.get("offering_id") is not None:
-                span_end = col_idx
-                while span_end + 1 <= len(columns):
-                    _, next_kind, next_slot = columns[span_end]
-                    if next_kind == "lunch" or next_slot is None:
-                        break
-                    next_cell = snapshot["cells"].get((day, next_slot.number))
-                    if (
-                        next_cell
-                        and next_cell.get("is_lab")
-                        and next_cell.get("offering_id") == cell.get("offering_id")
-                    ):
-                        span_end += 1
-                    else:
-                        break
-                table_commands.append(("BACKGROUND", (col_idx, row_idx), (span_end, row_idx), lab_bg))
-                if span_end > col_idx:
-                    table_commands.append(("SPAN", (col_idx, row_idx), (span_end, row_idx)))
-                col_idx = span_end + 1
-            else:
-                col_idx += 1
-
-    routine_table.setStyle(TableStyle(table_commands))
-    story.append(routine_table)
-
-    # 3. Course–Teacher Legend (2 columns, compact)
-    legend_entries = snapshot.get("legend", [])
-    if legend_entries:
-        story.append(Spacer(1, 8))
-        half = (len(legend_entries) + 1) // 2
-        legend_header = [
-            paragraph("COURSE CODE", "legend_head"),
-            paragraph("COURSE TITLE", "legend_head"),
-            paragraph("TEACHER", "legend_head"),
-            "",
-            paragraph("COURSE CODE", "legend_head"),
-            paragraph("COURSE TITLE", "legend_head"),
-            paragraph("TEACHER", "legend_head"),
-        ]
-        legend_rows = [legend_header]
-        for i in range(half):
-            left = legend_entries[i]
-            # left[0] is full_code, left[1] is display_code
-            left_code    = left[0] or left[1]
-            left_title   = left[2]
-            left_teacher = f"{left[3]} \u2014 {left[4]}" if left[3] and left[4] else (left[3] or left[4] or "")
-            left_short   = left[5] if len(left) > 5 else ""
-            left_title_esc = escape(str(left_title))
-            if left_short and f"({left_short})" not in left_title_esc:
-                left_title_html = f"{left_title_esc} <b><font color='#2563eb'>({escape(left_short)})</font></b>"
-            else:
-                left_title_html = left_title_esc
-
-            if i + half < len(legend_entries):
-                right = legend_entries[i + half]
-                right_code    = right[0] or right[1]
-                right_title   = right[2]
-                right_teacher = f"{right[3]} \u2014 {right[4]}" if right[3] and right[4] else (right[3] or right[4] or "")
-                right_short   = right[5] if len(right) > 5 else ""
-                right_title_esc = escape(str(right_title))
-                if right_short and f"({right_short})" not in right_title_esc:
-                    right_title_html = f"{right_title_esc} <b><font color='#2563eb'>({escape(right_short)})</font></b>"
-                else:
-                    right_title_html = right_title_esc
-            else:
-                right_code, right_title_html, right_teacher = "", "", ""
-
-            legend_rows.append([
-                Paragraph(escape(str(left_code)),    styles["legend_code"]),
-                Paragraph(left_title_html,            styles["legend_text"]),
-                Paragraph(escape(str(left_teacher)), styles["legend_teacher"]),
-                "",
-                Paragraph(escape(str(right_code)),    styles["legend_code"])    if right_code    else "",
-                Paragraph(right_title_html,           styles["legend_text"])   if right_code    else "",
-                Paragraph(escape(str(right_teacher)), styles["legend_teacher"]) if right_teacher else "",
-            ])
-
-        legend_col_widths = [82, 196, 116, 10, 82, 196, 110]
-        legend_table = Table(
-            legend_rows,
-            colWidths=legend_col_widths,
-            repeatRows=1,
-            hAlign="CENTER",
-            minRowHeights=[20] + [22] * half,
-        )
-        legend_commands = [
-            ("BACKGROUND",    (0, 0), (2, 0), navy),
-            ("BACKGROUND",    (4, 0), (6, 0), navy),
-            ("LINEBELOW",     (0, 0), (2, 0), 1.5, accent),
-            ("LINEBELOW",     (4, 0), (6, 0), 1.5, accent),
-            ("GRID",          (0, 0), (2, -1), 0.4, border),
-            ("GRID",          (4, 0), (6, -1), 0.4, border),
-            ("LINEAFTER",     (0, 0), (0, -1), 0.7, border_dark),
-            ("LINEAFTER",     (4, 0), (4, -1), 0.7, border_dark),
-            ("VALIGN",        (0, 0), (-1, -1), "MIDDLE"),
-            ("LEFTPADDING",   (0, 0), (-1, -1), 6),
-            ("RIGHTPADDING",  (0, 0), (-1, -1), 6),
-            ("TOPPADDING",    (0, 0), (-1, -1), 4),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-            ("ROWBACKGROUNDS",(0, 1), (2, -1), [colors.white, row_alt]),
-            ("ROWBACKGROUNDS",(4, 1), (6, -1), [colors.white, row_alt]),
-        ]
-        legend_table.setStyle(TableStyle(legend_commands))
-        story.append(legend_table)
-
     light_logo_png = _render_light_logo_png_bytes()
 
-    def on_page(canvas, doc):
+    def make_story(content_width, density, extra_space=0):
+        # Keep the original fonts and colors. Tighten only surplus row height
+        # and padding; ReportLab still measures every wrapped line and lab span.
+        padding,day_minimum,legend_minimum = ((4,50,22),(3,42,20),(2,34,18))[density]
+        has_legend = bool(snapshot.get("legend"))
+        grid_extra = extra_space*(.65 if has_legend else 1)
+        day_extra = grid_extra/max(1,len(working_days))
+        styles = {
+            "title": ParagraphStyle(
+                "title", fontName="RoutineVeraBold", fontSize=14,
+                leading=17, alignment=TA_CENTER, textColor=navy, spaceAfter=1,
+            ),
+            "subtitle": ParagraphStyle(
+                "subtitle", fontName="RoutineVera", fontSize=8,
+                leading=11, alignment=TA_CENTER, textColor=muted, spaceAfter=0,
+            ),
+            "head": ParagraphStyle(
+                "head", fontName="RoutineVeraBold", fontSize=7.5,
+                leading=10, alignment=TA_CENTER, textColor=colors.white,
+            ),
+            "day": ParagraphStyle(
+                "day", fontName="RoutineVeraBold", fontSize=8.5,
+                leading=11, alignment=TA_CENTER, textColor=navy,
+            ),
+            "cell": ParagraphStyle(
+                "cell", fontName="RoutineVeraBold", fontSize=8,
+                leading=10, alignment=TA_CENTER, textColor=navy,
+            ),
+            "empty": ParagraphStyle(
+                "empty", fontName="RoutineVera", fontSize=9,
+                leading=11, alignment=TA_CENTER, textColor=light_muted,
+            ),
+            "lunch": ParagraphStyle(
+                "lunch", fontName="RoutineVeraBold", fontSize=7,
+                leading=9, alignment=TA_CENTER, textColor=muted,
+            ),
+            "legend_head": ParagraphStyle(
+                "legend_head", fontName="RoutineVeraBold", fontSize=7.8,
+                leading=10, alignment=TA_CENTER, textColor=colors.white,
+            ),
+            "legend_code": ParagraphStyle(
+                "legend_code", fontName="RoutineVeraBold", fontSize=7.8,
+                leading=10, alignment=TA_LEFT, textColor=navy,
+            ),
+            "legend_text": ParagraphStyle(
+                "legend_text", fontName="RoutineVera", fontSize=7.5,
+                leading=10, alignment=TA_LEFT, textColor=navy,
+            ),
+            "legend_teacher": ParagraphStyle(
+                "legend_teacher", fontName="RoutineVera", fontSize=7.5,
+                leading=10, alignment=TA_LEFT, textColor=muted,
+            ),
+        }
+
+        def paragraph(value, style="cell"):
+            return Paragraph(escape(str(value)).replace("\n", "<br/>"), styles[style])
+
+        def clock(value):
+            return value.strftime("%I:%M %p").lstrip("0")
+
+        def interval(start, end):
+            # Bold start time for better scanability
+            return f"<b>{clock(start)}</b><br/>{clock(end)}"
+
+        story = []
+
+        # Center the logo and name as one compact heading, with no logo-only band.
+        title = paragraph(snapshot["name"],"title")
+        if light_logo_png is not None:
+            title_width = min(content_width-30,max(pdfmetrics.stringWidth(line,"RoutineVeraBold",14)
+                                                 for line in str(snapshot["name"]).split("\n"))+2)
+            heading = Table([[Image(BytesIO(light_logo_png),width=22,height=22),"",title]],
+                            colWidths=[22,8,title_width],hAlign="CENTER")
+            title_height = title.wrap(title_width,10**9)[1]
+            heading.setStyle(TableStyle([
+                ("VALIGN",(0,0),(-1,-1),"MIDDLE" if title_height<=22 else "TOP"),
+                ("LEFTPADDING",(0,0),(-1,-1),0),("RIGHTPADDING",(0,0),(-1,-1),0),
+                ("TOPPADDING",(0,0),(-1,-1),0),("BOTTOMPADDING",(0,0),(-1,-1),0),
+            ]))
+            story.append(heading)
+        else:
+            story.append(title)
+        story.append(Spacer(1,3))
+        meta_line = (
+            f"<b>Dept:</b> {escape(snapshot['department'])}"
+            f"  &nbsp;|&nbsp;  <b>Batch:</b> {escape(snapshot['batch'])}"
+            f"  &nbsp;|&nbsp;  <b>Semester:</b> {escape(snapshot['semester'])}"
+            f"  &nbsp;|&nbsp;  <b>Session:</b> {escape(snapshot['academic_session'])}"
+        )
+        story.append(Paragraph(meta_line, styles["subtitle"]))
+        story.append(Spacer(1, 6))
+
+        # 2. Main Routine Timetable (Single Table, Large and Prominent)
+
+        header = [paragraph("DAY / TIME", "head")]
+        for _, kind, slot in columns:
+            label = (
+                interval(snapshot["lunch_start"], snapshot["lunch_end"])
+                if kind == "lunch" else interval(slot.start_time, slot.end_time)
+            )
+            header.append(Paragraph(label, styles["head"]))
+        rows = [header]
+
+        for day in working_days:
+            row = [paragraph(day[:3].upper(), "day")]
+            for _, kind, slot in columns:
+                if kind == "lunch":
+                    row.append(Paragraph("LUNCH<br/>BREAK", styles["lunch"]))
+                    continue
+                cell = snapshot["cells"].get((day, slot.number))
+                if cell:
+                    short = cell.get("short_name", "")
+                    if short:
+                        code_part = f"<b>{escape(cell['code'])}</b> &nbsp;<font color='#2563eb' size='7'><b>({escape(short)})</b></font>"
+                    else:
+                        code_part = f"<b>{escape(cell['code'])}</b>"
+                    parts = [code_part]
+                    if cell.get("teacher"):
+                        parts.append(f'<font color="#52677b">{escape(cell["teacher"])}</font>')
+                    room = cell.get("room", "")
+                    if room and room != "Room not assigned":
+                        parts.append(f'<font size="7" color="#6b7f93"><i>{escape(room)}</i></font>')
+                    row.append(Paragraph("<br/>".join(parts), styles["cell"]))
+                else:
+                    row.append(paragraph("\u2014", "empty"))
+            rows.append(row)
+
+        day_col_width = 46
+        lunch_columns = [i + 1 for i, (_, kind, _) in enumerate(columns) if kind == "lunch"]
+        lunch_width = 50
+        class_count = len(columns) - len(lunch_columns)
+        available = content_width
+        class_width = (available - day_col_width - lunch_width * len(lunch_columns)) / max(class_count, 1)
+        col_widths = [day_col_width] + [lunch_width if kind == "lunch" else class_width for _, kind, _ in columns]
+
+        routine_table = Table(
+            rows,
+            colWidths=col_widths,
+            repeatRows=1,
+            hAlign="CENTER",
+            minRowHeights=[28] + [day_minimum+day_extra] * len(working_days),
+        )
+        table_commands = [
+            # Header
+            ("BACKGROUND",    (0, 0), (-1, 0), navy),
+            ("LINEBELOW",     (0, 0), (-1, 0), 2.0, accent),        # vivid accent underline
+            # Grid
+            ("GRID",          (0, 0), (-1, -1), 0.4, border),
+            # Day column: coloured background + thicker right border
+            ("BACKGROUND",    (0, 1), (0, -1), day_bg),
+            ("LINEAFTER",     (0, 0), (0, -1), 1.0, border_dark),
+            # Alignment & padding
+            ("VALIGN",        (0, 0), (-1, -1), "MIDDLE"),
+            ("LEFTPADDING",   (0, 0), (-1, -1), 5),
+            ("RIGHTPADDING",  (0, 0), (-1, -1), 5),
+            ("TOPPADDING",    (0, 0), (-1, -1), padding),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), padding),
+            ("TOPPADDING",    (0, 1), (-1, -1), padding+day_extra/2),
+            ("BOTTOMPADDING", (0, 1), (-1, -1), padding+day_extra/2),
+            # Alternating row colours
+            ("ROWBACKGROUNDS",(0, 1), (-1, -1), [colors.white, row_alt]),
+        ]
+        for column in lunch_columns:
+            table_commands += [
+                ("BACKGROUND", (column, 1), (column, -1), lunch_bg),
+                ("LINEBEFORE", (column, 0), (column, -1), 0.8, border_dark),
+                ("LINEAFTER",  (column, 0), (column, -1), 0.8, border_dark),
+            ]
+
+        # Track whole sessions across the teaching clock, including lunch.
+        # Draw each side separately so the lunch column stays visible, without
+        # accidentally joining the second half to the next repeated session.
+        lab_blocks = {}
+        for day in working_days:
+            previous, count, block_id = None, 0, 0
+            for slot in snapshot['slots']:
+                cell = snapshot['cells'].get((day,slot.number))
+                if not cell or not cell.get('is_lab') or cell.get('offering_id') is None:
+                    previous = None
+                    continue
+                length = cell.get('consecutive_slots',len(columns))
+                continues = (previous is not None and count < length
+                    and slot.number == previous[0].number + 1
+                    and cell.get('offering_id') == previous[1].get('offering_id')
+                    and cell.get('teacher') == previous[1].get('teacher')
+                    and cell.get('room') == previous[1].get('room')
+                    and consecutive_teaching_times(previous[0].end_time,slot.start_time,
+                        snapshot['short_break'],snapshot['lunch_start'],snapshot['lunch_end']))
+                if not continues:
+                    count, block_id = 0, block_id + 1
+                lab_blocks[day,slot.number] = block_id
+                count += 1
+                previous = slot,cell
+
+        # Merge only the visible teaching cells belonging to the same session.
+        lab_bg = colors.HexColor("#e0f2fe")
+        for row_idx, day in enumerate(working_days, start=1):
+            col_idx = 1
+            while col_idx <= len(columns):
+                _, kind, slot = columns[col_idx - 1]
+                if kind == "lunch" or slot is None:
+                    col_idx += 1
+                    continue
+                cell = snapshot["cells"].get((day, slot.number))
+                if cell and cell.get("is_lab") and cell.get("offering_id") is not None:
+                    span_end = col_idx
+                    while (span_end + 1 <= len(columns)
+                           and span_end - col_idx + 1 < cell.get("consecutive_slots", len(columns))):
+                        _, next_kind, next_slot = columns[span_end]
+                        if next_kind == "lunch" or next_slot is None:
+                            break
+                        next_cell = snapshot["cells"].get((day, next_slot.number))
+                        if (
+                            next_cell
+                            and next_cell.get("is_lab")
+                            and next_cell.get("offering_id") == cell.get("offering_id")
+                            and lab_blocks.get((day,next_slot.number)) == lab_blocks.get((day,slot.number))
+                        ):
+                            span_end += 1
+                        else:
+                            break
+                    table_commands.append(("BACKGROUND", (col_idx, row_idx), (span_end, row_idx), lab_bg))
+                    if span_end > col_idx:
+                        table_commands.append(("SPAN", (col_idx, row_idx), (span_end, row_idx)))
+                    col_idx = span_end + 1
+                else:
+                    col_idx += 1
+
+        routine_table.setStyle(TableStyle(table_commands))
+        story.append(routine_table)
+
+        # 3. Course–Teacher Legend (2 columns, compact)
+        legend_entries = snapshot.get("legend", [])
+        if legend_entries:
+            story.append(Spacer(1, 8 if density==0 else 5))
+            half = (len(legend_entries) + 1) // 2
+            legend_extra = (extra_space-grid_extra)/half
+            legend_header = [
+                paragraph("COURSE CODE", "legend_head"),
+                paragraph("COURSE TITLE", "legend_head"),
+                paragraph("TEACHER", "legend_head"),
+                "",
+                paragraph("COURSE CODE", "legend_head"),
+                paragraph("COURSE TITLE", "legend_head"),
+                paragraph("TEACHER", "legend_head"),
+            ]
+            legend_rows = [legend_header]
+            for i in range(half):
+                left = legend_entries[i]
+                # left[0] is full_code, left[1] is display_code
+                left_code    = left[0] or left[1]
+                left_title   = left[2]
+                left_teacher = f"{left[3]} \u2014 {left[4]}" if left[3] and left[4] else (left[3] or left[4] or "")
+                left_short   = left[5] if len(left) > 5 else ""
+                left_title_esc = escape(str(left_title))
+                if left_short and f"({left_short})" not in left_title_esc:
+                    left_title_html = f"{left_title_esc} <b><font color='#2563eb'>({escape(left_short)})</font></b>"
+                else:
+                    left_title_html = left_title_esc
+
+                if i + half < len(legend_entries):
+                    right = legend_entries[i + half]
+                    right_code    = right[0] or right[1]
+                    right_title   = right[2]
+                    right_teacher = f"{right[3]} \u2014 {right[4]}" if right[3] and right[4] else (right[3] or right[4] or "")
+                    right_short   = right[5] if len(right) > 5 else ""
+                    right_title_esc = escape(str(right_title))
+                    if right_short and f"({right_short})" not in right_title_esc:
+                        right_title_html = f"{right_title_esc} <b><font color='#2563eb'>({escape(right_short)})</font></b>"
+                    else:
+                        right_title_html = right_title_esc
+                else:
+                    right_code, right_title_html, right_teacher = "", "", ""
+
+                legend_rows.append([
+                    Paragraph(escape(str(left_code)),    styles["legend_code"]),
+                    Paragraph(left_title_html,            styles["legend_text"]),
+                    Paragraph(escape(str(left_teacher)), styles["legend_teacher"]),
+                    "",
+                    Paragraph(escape(str(right_code)),    styles["legend_code"])    if right_code    else "",
+                    Paragraph(right_title_html,           styles["legend_text"])   if right_code    else "",
+                    Paragraph(escape(str(right_teacher)), styles["legend_teacher"]) if right_teacher else "",
+                ])
+
+            legend_half = (content_width-10)/2
+            legend_group = [legend_half*.21,legend_half*.49,legend_half*.30]
+            legend_col_widths = [*legend_group,10,*legend_group]
+            legend_table = Table(
+                legend_rows,
+                colWidths=legend_col_widths,
+                repeatRows=1,
+                hAlign="CENTER",
+                minRowHeights=[20] + [legend_minimum+legend_extra] * half,
+            )
+            legend_commands = [
+                ("BACKGROUND",    (0, 0), (2, 0), navy),
+                ("BACKGROUND",    (4, 0), (6, 0), navy),
+                ("LINEBELOW",     (0, 0), (2, 0), 1.5, accent),
+                ("LINEBELOW",     (4, 0), (6, 0), 1.5, accent),
+                ("GRID",          (0, 0), (2, -1), 0.4, border),
+                ("GRID",          (4, 0), (6, -1), 0.4, border),
+                ("LINEAFTER",     (0, 0), (0, -1), 0.7, border_dark),
+                ("LINEAFTER",     (4, 0), (4, -1), 0.7, border_dark),
+                ("VALIGN",        (0, 0), (-1, -1), "MIDDLE"),
+                ("LEFTPADDING",   (0, 0), (-1, -1), 6),
+                ("RIGHTPADDING",  (0, 0), (-1, -1), 6),
+                ("TOPPADDING",    (0, 0), (-1, -1), padding),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), padding),
+                ("TOPPADDING",    (0, 1), (-1, -1), padding+legend_extra/2),
+                ("BOTTOMPADDING", (0, 1), (-1, -1), padding+legend_extra/2),
+                ("ROWBACKGROUNDS",(0, 1), (2, -1), [colors.white, row_alt]),
+                ("ROWBACKGROUNDS",(4, 1), (6, -1), [colors.white, row_alt]),
+            ]
+            legend_table.setStyle(TableStyle(legend_commands))
+            story.append(legend_table)
+
+        return story
+
+    def measure(story, content_width):
+        measured = []
+        for item in story:
+            item_width,item_height = item.wrap(content_width,10**9)
+            measured.append((item,item_width,item_height,item.getSpaceBefore(),item.getSpaceAfter()))
+        return measured,sum(h+before+after for _,_,h,before,after in measured)
+
+    minimum_width = 46+50+72*len(snapshot["slots"])
+    measured = None
+    selected_density = 0
+    for paper in (A4,A3,A2):
+        width,height = landscape(paper)
+        content_width = width-2*margin
+        if content_width<minimum_width:
+            continue
+        for density in range(3):
+            candidate,needed = measure(make_story(content_width,density),content_width)
+            if needed<=height-top_margin-bottom_margin and all(w<=content_width+.01 for _,w,*_ in candidate):
+                measured = candidate
+                selected_density = density
+                break
+        if measured is not None:
+            break
+    if measured is None:
+        # Very large aggregated timetables remain one vector page with readable
+        # type, rather than silently spilling, dropping rows or shrinking text.
+        low = max(landscape(A2)[0],minimum_width+2*margin)
+        _,needed = measure(make_story(low-2*margin,0),low-2*margin)
+        high = max(low,(needed+top_margin+bottom_margin)*2**.5)
+        # Retain the familiar landscape-paper proportions as wrapping changes.
+        for _ in range(8):
+            candidate_width = (low+high)/2
+            _,needed = measure(make_story(candidate_width-2*margin,0),candidate_width-2*margin)
+            if needed+top_margin+bottom_margin<=candidate_width/2**.5:
+                high = candidate_width
+            else:
+                low = candidate_width
+        width = high
+        measured,needed = measure(make_story(width-2*margin,0),width-2*margin)
+        height = max(width/2**.5,needed+top_margin+bottom_margin)
+
+    # Give the recovered heading space to both data sections. Keep generous
+    # but bounded row spacing, and remeasure before accepting the adjustment.
+    used_height = sum(h+before+after for _,_,h,before,after in measured)
+    available_height = height-top_margin-bottom_margin
+    extra_space = min(28,max(0,available_height-used_height))
+    if extra_space:
+        candidate,needed = measure(make_story(width-2*margin,selected_density,extra_space),width-2*margin)
+        if needed<=available_height+.01:
+            measured = candidate
+
+    output = BytesIO()
+    canvas = Canvas(output,pagesize=(width,height),pageCompression=1)
+    canvas.setTitle(str(snapshot["name"]))
+    canvas.setAuthor(APP_NAME)
+
+    def draw_decoration(canvas):
         canvas.saveState()
 
         # Dual-tone accent stripe at the very top of the page
@@ -1184,38 +1304,47 @@ def build_routine_pdf(snapshot):
         canvas.setFillColor(accent)
         canvas.rect(0, height - 10, width, 4, stroke=0, fill=1)
 
-        # Light header panel behind title + subtitle
-        canvas.setFillColor(colors.HexColor("#f0f4f8"))
-        canvas.rect(0, height - 46, width, 36, stroke=0, fill=1)
-        canvas.setStrokeColor(border)
-        canvas.setLineWidth(0.6)
-        canvas.line(0, height - 46, width, height - 46)
-
-        if light_logo_png is not None:
-            from reportlab.lib.utils import ImageReader
-            canvas.drawImage(
-                ImageReader(BytesIO(light_logo_png)),
-                26,
-                height - 43,
-                width=28,
-                height=28,
-                mask="auto",
-                preserveAspectRatio=True,
-            )
-
         # Footer rule + text
         canvas.setStrokeColor(border)
         canvas.setLineWidth(0.5)
         canvas.line(25, 18, width - 25, 18)
         canvas.setFont("RoutineVera", 7)
         canvas.setFillColor(muted)
-        canvas.drawString(25, 9, f"{APP_NAME} | {snapshot['name']}")
-        canvas.drawRightString(width - 25, 9, f"Page {doc.page}")
+        page_number = "Page 1"
+        credit_text = DEVELOPER_CREDIT
+        page_left = width-margin-pdfmetrics.stringWidth(page_number,"RoutineVera",7)
+        credit_right = page_left-18
+        credit_left = credit_right-pdfmetrics.stringWidth(credit_text,"RoutineVera",7)
+        label = f"{APP_NAME} | {snapshot['name']}".replace("\n"," ")
+        label_width = max(0,credit_left-margin-18)
+        if pdfmetrics.stringWidth(label,"RoutineVera",7)>label_width:
+            while label and pdfmetrics.stringWidth(label+"…","RoutineVera",7)>label_width:
+                label = label[:-1]
+            label += "…"
+        canvas.drawString(margin,9,label)
+        canvas.drawRightString(credit_right,9,credit_text)
+        canvas.drawRightString(width-margin,9,page_number)
 
         canvas.restoreState()
 
-    document.build(story, onFirstPage=on_page, onLaterPages=on_page)
+    canvas.setFillColor(colors.white)
+    canvas.rect(0,0,width,height,stroke=0,fill=1)
+    draw_decoration(canvas)
+    y = height-top_margin
+    for item,item_width,item_height,before,after in measured:
+        y -= before+item_height
+        item.drawOn(canvas,margin+(width-2*margin-item_width)/2,y)
+        y -= after
+    canvas.showPage()
+    canvas.save()
     return output.getvalue()
+
+
+def _pdf_paper_size(size):
+    """Qt matches standard paper IDs using portrait dimensions."""
+    from PySide6.QtCore import QSizeF
+    from PySide6.QtGui import QPageSize
+    return QPageSize(QSizeF(min(size.width(),size.height()),max(size.width(),size.height())),QPageSize.Unit.Point)
 
 
 class RoutinePdfPreview(QDialog):
@@ -1234,7 +1363,7 @@ class RoutinePdfPreview(QDialog):
         layout = QVBoxLayout(self)
         toolbar = QVBoxLayout()
         controls = CardLayout(card_width=130, max_columns=4)
-        label = QLabel("A4 landscape | Save PDF exports exactly this preview.")
+        label = QLabel("Single-page routine | Save PDF exports exactly this preview.")
         label.setWordWrap(True)
         toolbar.addWidget(label)
         toolbar.addLayout(controls)
@@ -1262,10 +1391,16 @@ class RoutinePdfPreview(QDialog):
             raise ValueError("The PDF preview could not be loaded.")
         self.view = QPdfView(self)
         self.view.setDocument(self.document)
-        self.view.setPageMode(QPdfView.PageMode.MultiPage)
+        self.view.setPageMode(QPdfView.PageMode.SinglePage if self.document.pageCount()==1 else QPdfView.PageMode.MultiPage)
         self.view.setZoomMode(QPdfView.ZoomMode.FitInView)
         layout.addWidget(self.view, 1)
-        self.message = QLabel(f"{self.document.pageCount()} page(s) | Scroll to view all pages.")
+        page_size = self.document.pagePointSize(0)
+        from PySide6.QtGui import QPageSize
+        paper = _pdf_paper_size(page_size)
+        paper_name = paper.name() if paper.id()!=QPageSize.PageSizeId.Custom else f"{page_size.width()*25.4/72:.0f} × {page_size.height()*25.4/72:.0f} mm"
+        label.setText(f"{paper_name} landscape | Save PDF exports exactly this preview.")
+        self.message = QLabel("1 page | Complete routine and course list." if self.document.pageCount()==1
+                             else f"{self.document.pageCount()} page(s) | Scroll to view all pages.")
         self.message.setWordWrap(True)
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.message)
@@ -1327,7 +1462,7 @@ class RoutinePdfPreview(QDialog):
         printer = QPrinter(QPrinter.PrinterMode.HighResolution)
         printer.setResolution(300)
         printer.setDocName(self.routine_name)
-        printer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+        printer.setPageSize(_pdf_paper_size(self.document.pagePointSize(0)))
         printer.setPageOrientation(QPageLayout.Orientation.Landscape)
         printer.setColorMode(QPrinter.ColorMode.Color)
         dialog = QPrintDialog(printer, self)
@@ -1379,7 +1514,11 @@ def paint_pdf_to_printer(document, printer):
             scale = min(viewport.width() / page_size.width(), viewport.height() / page_size.height())
             pixel_width = max(1, round(page_size.width() * scale))
             pixel_height = max(1, round(page_size.height() * scale))
-            image = document.render(page, QSize(pixel_width, pixel_height))
+            # Large single-page canvases must not allocate gigabyte bitmaps.
+            # Keep the print destination unchanged while bounding raster memory.
+            render_scale = min(1.0,(24_000_000/(pixel_width*pixel_height))**.5)
+            image = document.render(page,QSize(max(1,int(pixel_width*render_scale)),
+                                               max(1,int(pixel_height*render_scale))))
             if image.isNull():
                 raise RuntimeError(f"PDF page {page + 1} could not be rendered.")
             rect = QRectF((viewport.width() - pixel_width) / 2,

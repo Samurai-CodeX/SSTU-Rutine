@@ -1,5 +1,6 @@
 """Circular avatars and a non-destructive, source-coordinate Qt crop editor."""
 
+from styles import themed_color
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen
 from styles import ACCENT, ACCENT_DIM, BG_BASE, TEXT
@@ -57,7 +58,7 @@ class CircularAvatar(QLabel):
         circle = QRectF((self.width() - side) / 2, (self.height() - side) / 2, side, side)
         clip = QPainterPath()
         clip.addEllipse(circle)
-        painter.fillPath(clip, QColor(ACCENT_DIM))
+        painter.fillPath(clip, themed_color(ACCENT_DIM, "surface"))
         if self.image is not None:
             painter.save()
             painter.setClipPath(clip)
@@ -71,10 +72,10 @@ class CircularAvatar(QLabel):
             font.setPixelSize(max(12, round(side * 0.32)))
             font.setBold(True)
             painter.setFont(font)
-            painter.setPen(QColor(TEXT))
+            painter.setPen(themed_color(TEXT, "text"))
             painter.drawText(circle, Qt.AlignmentFlag.AlignCenter, self.text())
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor(ACCENT), 1))
+        painter.setPen(QPen(themed_color(ACCENT, "border"), 1))
         painter.drawEllipse(circle)
 
 
@@ -136,7 +137,7 @@ class PhotoCropCanvas(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
-        painter.fillRect(self.rect(), QColor(BG_BASE))
+        painter.fillRect(self.rect(), themed_color(BG_BASE, "surface"))
         view = self._view_rect()
         crop = self.crop_rect()
         scale = view.width() / crop.width()
@@ -148,7 +149,7 @@ class PhotoCropCanvas(QWidget):
         shade.addRect(view)
         shade.setFillRule(Qt.FillRule.OddEvenFill)
         painter.fillPath(shade, QColor(0, 0, 0, 170))
-        painter.setPen(QPen(QColor(ACCENT), 2))
+        painter.setPen(QPen(themed_color(ACCENT, "border"), 2))
         painter.drawRect(view)
         painter.setPen(QPen(QColor(255, 255, 255, 95), 1))
         for fraction in (1 / 3, 2 / 3):

@@ -5,8 +5,9 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
 from database import SessionLocal
-from models import Batch, Room, RoutineEntry, RoutinePlan, Semester, Teacher
+from models import Batch, BatchScheduleTarget, CourseOffering, DepartmentScheduleConfig, Room, RoutineEntry, RoutinePlan, Semester, Teacher
 from teacher_auth import require_admin
+from routine_conflicts import competing_plan_ids
 
 
 STATUS_DRAFT = "Draft"
@@ -124,7 +125,8 @@ def get_plan_teacher_ids(plan_ids):
     if not ids:
         return {}
     with SessionLocal() as session:
-        rows = session.execute(select(RoutineEntry.routine_plan_id, RoutineEntry.teacher_id)
+        rows = session.execute(select(RoutineEntry.routine_plan_id, CourseOffering.teacher_id)
+                               .join(CourseOffering,CourseOffering.id==RoutineEntry.course_offering_id)
                                .where(RoutineEntry.routine_plan_id.in_(ids)).distinct()).all()
         result = {}
         for plan_id, teacher_id in rows:
@@ -252,7 +254,7 @@ def delete_routine_plan(plan_id):
 
 def validate_plan_for_publish(session, plan: RoutinePlan) -> None:
     """Validate teacher, room, and batch conflicts within the plan and against
-    other Published plans in the same academic session before publishing.
+    other batches' Published plans before publishing.
     """
     from routine_entry_service import describe_entry
 
@@ -289,6 +291,12 @@ def validate_plan_for_publish(session, plan: RoutinePlan) -> None:
     teachers = {t.id: t for t in session.scalars(select(Teacher)).all()}
     rooms = {r.id: r for r in session.scalars(select(Room)).all()}
 
+    from offering_assignment_service import assignment_map, assigned_teacher
+    assignments = assignment_map(session)
+    for entry in plan_entries:
+        if entry.teacher_id!=assigned_teacher(entry,assignments):
+            raise ValueError('This routine has stale teacher assignments. Use Sync teachers before publishing.')
+
     def _check_pair(entry_a: RoutineEntry, entry_b: RoutineEntry) -> None:
         if entry_a.day_of_week != entry_b.day_of_week:
             return
@@ -307,9 +315,11 @@ def validate_plan_for_publish(session, plan: RoutinePlan) -> None:
                 + describe_entry(session, entry_b)
             )
 
-        if entry_a.teacher_id == entry_b.teacher_id:
-            teacher = teachers.get(entry_a.teacher_id)
-            t_code = teacher.code if teacher else f"ID {entry_a.teacher_id}"
+        teacher_a = assigned_teacher(entry_a,assignments)
+        teacher_b = assigned_teacher(entry_b,assignments)
+        if teacher_a == teacher_b:
+            teacher = teachers.get(teacher_a)
+            t_code = teacher.code if teacher else f"ID {teacher_a}"
             raise ValueError(
                 f"Teacher {t_code} is already assigned.\n\n"
                 + describe_entry(session, entry_b)
@@ -336,9 +346,8 @@ def validate_plan_for_publish(session, plan: RoutinePlan) -> None:
     other_published_ids = list(
         session.scalars(
             select(RoutinePlan.id).where(
-                RoutinePlan.id != plan.id,
+                RoutinePlan.id.in_(competing_plan_ids(session, plan)),
                 RoutinePlan.status == STATUS_PUBLISHED,
-                RoutinePlan.academic_session == plan.academic_session,
             )
         ).all()
     )
@@ -371,6 +380,14 @@ def publish_routine_plan(plan_id: int) -> None:
         validate_plan_for_publish(session, plan)
         plan.status = STATUS_PUBLISHED
         plan.updated_at = datetime.now()
+        if session.get(DepartmentScheduleConfig,plan.department_id) is not None:
+            semester = session.get(Semester,plan.semester_id)
+            target = session.get(BatchScheduleTarget,semester.batch_id)
+            if target is None:
+                session.add(BatchScheduleTarget(batch_id=semester.batch_id,semester_id=semester.id,routine_plan_id=plan.id))
+            else:
+                target.semester_id = semester.id
+                target.routine_plan_id = plan.id
         session.commit()
 
 

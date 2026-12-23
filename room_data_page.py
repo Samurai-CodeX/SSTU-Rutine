@@ -1,4 +1,5 @@
 from directory_ui import DirectoryController
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QWidget,
     QLabel,
@@ -35,6 +36,8 @@ from styles import (
 
 
 class RoomDataPage(QWidget):
+    rooms_changed = Signal()
+
     def __init__(self):
         super().__init__()
 
@@ -357,6 +360,7 @@ class RoomDataPage(QWidget):
             "Room Deleted",
             "Room deleted successfully.",
         )
+        self.rooms_changed.emit()
 
     def save_room(self):
         department_id = (
@@ -410,6 +414,7 @@ class RoomDataPage(QWidget):
 
         self.reset_form()
         self.load_rooms()
+        self.rooms_changed.emit()
 
     def reset_form(self):
         self.selected_room_id = None

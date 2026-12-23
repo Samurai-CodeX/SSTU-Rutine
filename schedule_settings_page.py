@@ -328,7 +328,8 @@ class ScheduleSettingsPage(QWidget):
         preview_layout.addStretch()
 
         hint = QLabel(
-            "Changing Time will instanly updated live preview."
+            "Saving timing changes updates Draft classes in their existing slots. "
+            "Published routines must be returned to Draft before their times can change."
         )
         hint.setWordWrap(True)
         hint.setStyleSheet(SUMMARY_STYLE)

@@ -27,12 +27,15 @@ BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 ASSETS_DIR = BASE_DIR / "assets"
 DARK_LOGO_PATH = ASSETS_DIR / "SSTU_Prohor_dark_mode.svg"
 LIGHT_LOGO_PATH = ASSETS_DIR / "SSTU_Prohor_light_mode.svg"
-# Default app UI uses the dark theme.
-LOGO_PATH = DARK_LOGO_PATH
+# The initial app appearance uses the light theme.
+LOGO_PATH = LIGHT_LOGO_PATH
 
 
-def get_logo_path(theme: str = "dark") -> Path:
+def get_logo_path(theme: str | None = None) -> Path:
     """Return the logo path matching the requested theme ('dark' or 'light')."""
+    if theme is None:
+        from styles import theme_name
+        theme = theme_name()
     if theme.lower() == "light":
         return LIGHT_LOGO_PATH
     return DARK_LOGO_PATH

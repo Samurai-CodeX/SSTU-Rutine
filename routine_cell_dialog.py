@@ -16,7 +16,7 @@ from responsive_ui import ResponsiveDialog as QDialog
 from course_offering_service import get_course_offerings
 from course_service import get_courses
 from teacher_service import get_teachers
-from room_service import get_rooms
+from room_service import get_rooms, room_supports_course
 from styles import PRIMARY_BUTTON_STYLE, CANCEL_BUTTON_STYLE, ACCENT_DIM, BG_INSET, BORDER, TEXT
 
 
@@ -310,7 +310,7 @@ class RoutineCellDialog(QDialog):
         for room in self.rooms:
             if (
                 course.course_category == "Lab"
-                and room.room_type != "Lab"
+                and not room_supports_course(room,'Lab')
             ):
                 continue
 

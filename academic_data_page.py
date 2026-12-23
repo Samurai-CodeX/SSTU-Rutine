@@ -1,4 +1,5 @@
-from PySide6.QtCore import QSize, Qt
+from styles import themed_color
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QWidget,
@@ -44,7 +45,7 @@ class AcademicTabBar(QTabBar):
     def paintEvent(self, event):
         super().paintEvent(event)
         painter = QPainter(self)
-        painter.setPen(QPen(QColor(BORDER), 1))
+        painter.setPen(QPen(themed_color(BORDER,"border"), 1))
         for index in range(self.count() - 1):
             rect = self.tabRect(index)
             x = rect.right() - 5
@@ -52,6 +53,8 @@ class AcademicTabBar(QTabBar):
 
 
 class AcademicDataPage(QWidget):
+    data_changed = Signal(str)
+
     def __init__(self):
         super().__init__()
 
@@ -113,6 +116,13 @@ class AcademicDataPage(QWidget):
             self.tabs.setTabIcon(index,outline_icon(['layers','users','course','layers','room','calendar'][index]))
             if index == 0:
                 self.tabs.setTabText(index,'Setup')
+
+        for index, signal_name, kind in (
+            (0, 'structure_changed', 'structure'), (1, 'teachers_changed', 'teachers'),
+            (2, 'courses_changed', 'courses'), (3, 'offerings_changed', 'offerings'),
+            (4, 'rooms_changed', 'rooms'), (5, 'settings_saved', 'schedule'),
+        ):
+            getattr(pages[index][0], signal_name).connect(lambda k=kind: self.data_changed.emit(k))
 
         layout.addWidget(self.tabs, 1)
         prepare_page(self)

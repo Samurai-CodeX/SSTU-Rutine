@@ -291,7 +291,8 @@ class TestFiltering(IsolatedDBTestCase):
         self.assertEqual(routine_pdf_snapshot(self.p1),before)
         with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes), \
              patch.object(QMessageBox,'information'), \
-             patch('generate_page.auto_schedule_routine_plan',return_value={'success':True,'message':'Checked full scope'}) as solver:
+             patch('generate_page.auto_schedule_routine_plan',return_value={
+                 'success':True,'message':'Checked full scope','placed_sessions':1,'total_sessions':1}) as solver:
             builder.handle_auto_schedule()
         solver.assert_called_once_with(self.p1,clear_existing=True)
         self.select(builder.plan_filters,'teacher',self.t2)
@@ -334,7 +335,11 @@ class TestFiltering(IsolatedDBTestCase):
         self.assertEqual(f.combos['placement'].currentData(),'Pending')
         self.assertEqual(f.matching_ids(),set())
         self.select(f,'placement','Partially scheduled')
-        self.assertEqual(f.matching_ids(),{self.o1,self.op})
+        self.assertEqual(f.matching_ids(),{self.o1})
+        # op explicitly requires one session. Startup must not replace that
+        # choice with its course's two-credit default.
+        self.select(f,'placement','Fully scheduled')
+        self.assertEqual(f.matching_ids(),{self.ol,self.op})
 
     def test_grid_filter_dims_without_changing_structure_entries_or_sql(self):
         page = self.builder()
@@ -405,3 +410,169 @@ class TestFiltering(IsolatedDBTestCase):
         for combo in f.combos.values():
             self.assertGreaterEqual(combo.width(),combo.minimumWidth())
             self.assertLessEqual(combo.geometry().right(),combo.parentWidget().width())
+
+    def test_filter_panels_stay_closed_until_requested(self):
+        before = self.snapshot()
+        for index in (1, 2, 3, 4):
+            with self.subTest(directory=index):
+                f = self.directory(index).filters
+                self.assertFalse(f.panel.isVisible())
+                self.assertFalse(f.drawer.isVisible())
+                self.assertFalse(f.filter_button.isChecked())
+        self.win._navigate_to(3)
+        self.settle()
+        self.assertFalse(self.win.routines_page.filters.panel.isVisible())
+        self.win._navigate_to(2)
+        self.settle()
+        self.assertFalse(self.win.generate_page.plan_filters.panel.isVisible())
+        f = self.directory(1).filters
+        self.select(f, 'department', self.d1)
+        for size in ((800,600), (1024,768), (1280,720), (1440,900)):
+            self.win.resize(*size)
+            self.settle()
+            self.assertFalse(f.panel.isVisible())
+            self.assertFalse(f.drawer.isVisible())
+            self.assertFalse(f.filter_button.isChecked())
+        f.filter_button.setFocus()
+        QTest.keyClick(f.filter_button, Qt.Key.Key_Space)
+        self.settle()
+        self.assertTrue(f.panel.isVisible())
+        QTest.keyClick(f.filter_button, Qt.Key.Key_Space)
+        self.settle()
+        self.assertFalse(f.panel.isVisible())
+        self.win._navigate_to(0)
+        self.directory(1)
+        self.assertFalse(f.panel.isVisible())
+        self.assertEqual(f.selected_values('department'), {self.d1})
+        self.assertEqual(self.snapshot(), before)
+
+    def test_catalog_checkboxes_multi_select_counts_chips_and_no_writes(self):
+        directory = self.directory(1)
+        f = directory.filters
+        before = self.snapshot()
+        self.assertTrue(f._results_host._wide)
+        self.assertFalse(f.panel.isVisible())
+        f.filter_button.click()
+        self.assertTrue(f.panel.isVisible())
+        self.assertTrue(all(combo.isHidden() for combo in f.combos.values()))
+        dept = f.sections['department']
+        for value in (self.d1,self.d2):
+            QTest.mouseClick(dept.checkboxes[value],Qt.MouseButton.LeftButton)
+            self.settle()
+        self.assertEqual(f.selected_values('department'),{self.d1,self.d2})
+        self.assertEqual(self.visible_ids(directory),{self.t1,self.t2,self.t3})
+        self.assertEqual(dept.counts[self.d1].text(),'2')
+        professor = f.sections['designation'].checkboxes['Professor']
+        professor.setFocus()
+        QTest.keyClick(professor,Qt.Key.Key_Space)
+        self.settle()
+        self.assertIs(self.app.focusWidget(),professor)
+        self.assertEqual(self.visible_ids(directory),{self.t2})
+        self.assertEqual(dept.counts[self.d1].text(),'0')
+        # Checked zero-count options stay operable so a selection can be undone.
+        self.assertTrue(dept.checkboxes[self.d1].isEnabled())
+        f.active.chips['department'].click()
+        self.assertFalse(f.selected_values('department'))
+        self.assertEqual(self.visible_ids(directory),{self.t2})
+        f.clear_button.click()
+        self.assertFalse(f.is_active())
+        self.assertEqual(self.visible_ids(directory),{self.t1,self.t2,self.t3})
+        self.assertEqual(self.snapshot(),before)
+
+    def test_catalog_multi_parent_cascades_and_refresh_preserve_valid_selections(self):
+        directory = self.directory(3)
+        f = directory.filters
+        f.set_selected('department',(self.d1,self.d2))
+        f.set_selected('batch',(self.b1,self.b3))
+        f.set_selected('teacher',(self.t1,self.t2))
+        self.assertEqual(f.matching_ids(),{self.o1,self.ol,self.o3})
+        identities = dict(f.sections['department'].checkboxes)
+        directory.refresh()
+        self.assertEqual(f.selected_values('department'),{self.d1,self.d2})
+        self.assertEqual(f.selected_values('batch'),{self.b1,self.b3})
+        self.assertEqual(f.sections['department'].checkboxes,identities)
+        self.assertTrue(f.sections['department'].checkboxes[self.d2].isEnabled())
+        f.set_selected('department',(self.d2,))
+        self.assertEqual(f.selected_values('batch'),{self.b3})
+        self.assertEqual(f.selected_values('teacher'),{self.t1})
+        self.assertEqual(f.matching_ids(),{self.o3})
+        self.assertNotIn(self.b1,f.sections['batch'].checkboxes)
+        f.set_selected('department',(999999,))
+        self.assertFalse(f.selected_values('department'))
+        # Unknown IDs never become visible options or change record scope.
+        self.assertNotIn(999999,f.sections['department'].checkboxes)
+
+    def test_catalog_drawer_resize_scroll_and_keyboard_preserve_state(self):
+        directory = self.directory(3)
+        f = directory.filters
+        f.set_selected('department',(self.d1,self.d2))
+        identity = dict(f.sections['department'].checkboxes)
+        selected_id = directory.table.item(0,0).text()
+        directory.table.selectRow(0)
+        self.assertFalse(f.panel.isVisible())
+        f.filter_button.click()
+        self.assertTrue(f.panel.isVisible())
+        f.filter_button.click()
+        self.assertFalse(f.panel.isVisible())
+        f.filter_button.click()
+        self.assertTrue(f.panel.isVisible())
+        for size in ((800,600),(1024,768),(1280,720),(1440,900)):
+            self.win.resize(*size)
+            self.settle()
+            if f._results_host._wide:
+                self.assertFalse(f.drawer.isVisible())
+                self.assertFalse(f.panel.isVisible())
+                f.filter_button.click()
+                self.assertTrue(f.panel.isVisible())
+                self.assertLess(f.panel.geometry().right(),f._results_host.content.geometry().left())
+                f.filter_button.click()
+            else:
+                f.filter_button.click()
+                self.settle()
+                self.assertTrue(f.drawer.isVisible())
+                self.assertLessEqual(f.drawer.width(),f.drawer.screen().availableGeometry().width())
+                f.panel.verticalScrollBar().setValue(f.panel.verticalScrollBar().maximum())
+                QTest.keyClick(f.drawer,Qt.Key.Key_Escape)
+                self.settle()
+                self.assertFalse(f.drawer.isVisible())
+            self.assertEqual(f.selected_values('department'),{self.d1,self.d2})
+            self.assertEqual(f.sections['department'].checkboxes,identity)
+            self.assertEqual(directory.table.item(directory.table.currentRow(),0).text(),selected_id)
+
+    def test_catalog_option_search_show_more_long_text_and_light_dark(self):
+        f = FilterToolbar((('department','Department','All departments'),))
+        records = [{'id':i,'department':i,'search':f'Course {i}'} for i in range(18)]
+        labels = {'department':{i:f'Department {i:02d} with a very long descriptive name' for i in range(18)}}
+        f.set_records(records,labels)
+        self.win.resize(800,600)
+        f.setParent(self.win)
+        f.resize(500,150)
+        f.show()
+        self.settle()
+        try:
+            f.filter_button.click()
+            self.settle()
+            section = f.sections['department']
+            self.assertTrue(section.search.isVisible())
+            self.assertEqual(sum(row.isVisible() for row in section.rows.values()),6)
+            section.more_button.click()
+            self.assertEqual(sum(row.isVisible() for row in section.rows.values()),18)
+            section.search.setText('Department 17')
+            self.settle()
+            self.assertEqual({key for key,row in section.rows.items() if row.isVisible()},{17})
+            box = section.checkboxes[17]
+            self.assertIn('very long',box.toolTip())
+            QTest.mouseClick(box,Qt.MouseButton.LeftButton)
+            self.assertEqual(f.matching_ids(),{17})
+            for mode in ('light','dark'):
+                self.win.theme_manager.set_theme(mode,persist=False)
+                self.settle()
+                self.assertTrue(box.isChecked())
+                self.assertEqual(f.matching_ids(),{17})
+            f.drawer_done.click()
+            self.assertFalse(f.drawer.isVisible())
+            self.assertTrue(f.is_active())
+        finally:
+            f.drawer.close()
+            f.deleteLater()
+            self.win.theme_manager.set_theme('dark',persist=False)

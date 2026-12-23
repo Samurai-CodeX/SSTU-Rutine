@@ -1,3 +1,5 @@
+from PySide6.QtCore import Signal
+from sqlalchemy.exc import SQLAlchemyError
 from directory_ui import DirectoryController
 from PySide6.QtWidgets import (
     QWidget,
@@ -48,6 +50,8 @@ INFO_STYLE = """
 
 
 class CourseOfferingDataPage(QWidget):
+    offerings_changed = Signal()
+
     def __init__(self):
         super().__init__()
 
@@ -102,6 +106,7 @@ class CourseOfferingDataPage(QWidget):
         )
 
         self.teacher_input = QComboBox()
+        self.teacher_input.currentIndexChanged.connect(self.update_requirement_summary)
         offering_form.addRow(
             "Teacher:",
             self.teacher_input,
@@ -331,7 +336,7 @@ class CourseOfferingDataPage(QWidget):
             selected_semester_id
         )
 
-        if previous_index >= 0:
+        if selected_semester_id is not None:
             self.semester_input.setCurrentIndex(
                 previous_index
             )
@@ -446,7 +451,7 @@ class CourseOfferingDataPage(QWidget):
             selected_course_id
         )
 
-        if course_index >= 0:
+        if selected_course_id is not None:
             self.course_input.setCurrentIndex(
                 course_index
             )
@@ -455,7 +460,7 @@ class CourseOfferingDataPage(QWidget):
             selected_teacher_id
         )
 
-        if teacher_index >= 0:
+        if selected_teacher_id is not None:
             self.teacher_input.setCurrentIndex(
                 teacher_index
             )
@@ -464,8 +469,8 @@ class CourseOfferingDataPage(QWidget):
 
         has_valid_options = (
             department_id is not None
-            and self.course_input.count() > 0
-            and self.teacher_input.count() > 0
+            and self.course_input.currentData() is not None
+            and self.teacher_input.currentData() is not None
         )
 
         self.save_button.setEnabled(
@@ -500,6 +505,9 @@ class CourseOfferingDataPage(QWidget):
         self.update_requirement_summary()
 
     def update_requirement_summary(self):
+        if hasattr(self, 'save_button'):
+            self.save_button.setEnabled(all(combo.currentData() is not None for combo in
+                                            (self.semester_input,self.course_input,self.teacher_input)))
         course = self.course_records.get(
             self.course_input.currentData()
         )
@@ -725,7 +733,7 @@ class CourseOfferingDataPage(QWidget):
                 offering.id
             )
 
-        except ValueError as error:
+        except (ValueError,SQLAlchemyError) as error:
             QMessageBox.warning(
                 self,
                 "Cannot Delete Offering",
@@ -740,6 +748,7 @@ class CourseOfferingDataPage(QWidget):
             self.reset_form()
 
         self.load_offerings()
+        self.offerings_changed.emit()
 
         QMessageBox.information(
             self,
@@ -795,7 +804,7 @@ class CourseOfferingDataPage(QWidget):
                     f"ID: {offering_id}"
                 )
             else:
-                update_course_offering(
+                result = update_course_offering(
                     offering_id=(
                         self.selected_offering_id
                     ),
@@ -811,8 +820,16 @@ class CourseOfferingDataPage(QWidget):
                 message = (
                     "Course Offering updated."
                 )
+                if result['adjusted_sessions']:
+                    message += f"\n{result['adjusted_sessions']} scheduled session(s) adjusted to the saved requirements."
+                if result['removed_sessions']:
+                    message += f"\n{result['removed_sessions']} old placement(s) removed to match the edited requirements."
+                if result['pending_sessions']:
+                    message += f"\n{result['pending_sessions']} session(s) are pending; other courses were preserved."
+                if result['notes']:
+                    message += '\n\n' + '\n'.join(result['notes'])
 
-        except ValueError as error:
+        except (ValueError,SQLAlchemyError) as error:
             QMessageBox.warning(
                 self,
                 "Cannot Save Offering",
@@ -828,6 +845,7 @@ class CourseOfferingDataPage(QWidget):
 
         self.reset_form()
         self.load_offerings()
+        self.offerings_changed.emit()
 
     def reset_form(self):
         self.selected_offering_id = None

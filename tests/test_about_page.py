@@ -123,7 +123,7 @@ class TestAboutPage(IsolatedDBTestCase):
             self.assertEqual(window._sidebar_version.text(), "© 2031 · v2.7.0")
             self.assertEqual(window.about_page.version_badge.text(), "v2.7.0")
             self.assertEqual(window.about_page.copyright_label.text(), "© 2031 CodeNoir")
-            self.assertEqual(window.about_page.credit_label.text(), "Designed & Developed by CodeNoir")
+            self.assertEqual(window.about_page.credit_label.text(), "Design and Developed by CodeNoir")
             self.assertEqual(self.app.applicationVersion(), "2.7.0")
             current = next(card for card in window.about_page.release_cards if card.is_current)
             self.assertTrue(current.toggle.isChecked())

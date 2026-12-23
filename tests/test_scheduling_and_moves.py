@@ -1,6 +1,7 @@
 """Regression tests for credit rules, auto_schedule_service, and routine_entry_service moves/swaps."""
 
 from __future__ import annotations
+from datetime import time
 
 import auto_schedule_service
 import batch_service
@@ -33,7 +34,7 @@ class TestSchedulingAndMoves(IsolatedDBTestCase):
         self.assertEqual(course_offering_service.calculate_offering_defaults(2.0, "Theory"), (2, 1))
         self.assertEqual(course_offering_service.calculate_offering_defaults(1.5, "Lab"), (1, 2))
 
-    def test_auto_schedule_and_consecutive_labs_avoid_lunch(self) -> None:
+    def test_auto_schedule_keeps_labs_in_consecutive_teaching_slots(self) -> None:
         d_id = self._seed_admin_and_dept()
         t1 = teacher_service.create_teacher(d_id, "Teacher 1", "T1")
         t2 = teacher_service.create_teacher(d_id, "Teacher 2", "T2")
@@ -53,12 +54,13 @@ class TestSchedulingAndMoves(IsolatedDBTestCase):
         entries = routine_entry_service.get_routine_entries(p1)
         self.assertEqual(len(entries), 5)  # 3 theory + 2 lab slots
 
-        # Lab entries must be consecutive on the same day without crossing lunch (slot 4 -> 5)
+        # Lunch is an allowed pause between the two consecutive teaching slots.
         lab_entries = sorted([e for e in entries if e.teacher_id == t2], key=lambda e: e.slot_number)
         self.assertEqual(len(lab_entries), 2)
         self.assertEqual(lab_entries[0].day_of_week, lab_entries[1].day_of_week)
         self.assertEqual(lab_entries[1].slot_number, lab_entries[0].slot_number + 1)
-        self.assertNotEqual((lab_entries[0].slot_number, lab_entries[1].slot_number), (4, 5))
+        self.assertFalse(any(e.start_time < time(13,30)
+                             and e.end_time > time(13) for e in lab_entries))
 
     def test_moves_swaps_and_cross_batch_conflicts(self) -> None:
         d_id = self._seed_admin_and_dept()
@@ -93,9 +95,10 @@ class TestSchedulingAndMoves(IsolatedDBTestCase):
         # Same-session lab drag onto sibling slot succeeds silently
         self.assertTrue(routine_entry_service.move_routine_session(p1, "Monday", 2, "Monday", 3))
 
-        # Lab cannot move across lunch (slot 4 -> 5)
-        with self.assertRaises(ValueError):
-            routine_entry_service.move_routine_session(p1, "Monday", 2, "Monday", 4)
+        # Moving to slot 4 keeps the entire session across the lunch pause.
+        routine_entry_service.move_routine_session(p1, "Monday", 2, "Monday", 4)
+        self.assertEqual({e.slot_number for e in routine_entry_service.get_routine_entries(p1)
+                          if e.course_offering_id == off_lab},{4,5})
 
         # Same-batch swap between Sunday Slot 1 (off1) and Sunday Slot 2 (off2)
         routine_entry_service.move_routine_session(p1, "Sunday", 1, "Sunday", 2)
