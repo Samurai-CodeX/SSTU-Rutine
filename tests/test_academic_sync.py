@@ -261,6 +261,49 @@ class TestAcademicSync(IsolatedDBTestCase):
         self.assertEqual(self.win.routines_page.rooms[self.room].room_name,'External 404')
         self.assertEqual(self.page(1).teacher_name_input.text(),'Keep this unsaved input')
 
+    def test_routine_edits_moves_and_publication_refresh_other_pages_without_polling(self):
+        self.win._database_watcher.timer.stop()
+        self.win._database_watcher._files.blockSignals(True)
+        routine_plan_service.update_routine_plan(self.plan,self.dept,'Live Routine','2025-2026',self.sem)
+        self.settle()
+        self.assertIn('Live Routine',self.builder.plan_heading.text())
+        self.assertEqual(self.win.routines_page.plans[self.plan].name,'Live Routine')
+        routine_entry_service.move_routine_session(self.plan,'Sunday',1,'Monday',2)
+        self.settle()
+        self.assertIn('CSE 101',self.builder.grid.table.item(1,1).text())
+        routine_plan_service.publish_routine_plan(self.plan)
+        self.settle()
+        self.assertIn('Published',self.builder.plan_heading.text())
+        self.assertFalse(self.builder.builder_publish_btn.isEnabled())
+        self.assertEqual(self.win.routines_page.plans[self.plan].status,'Published')
+
+    def test_another_open_window_refreshes_after_a_local_save_without_polling(self):
+        portal = TeacherAuthPage(self.db_path,auto_login_demo=False,session_token_path=self.token_path)
+        with patch('firstWindow.create_teacher_auth_page',return_value=portal):
+            other = MainWindow()
+        try:
+            portal._set_active_session(self.auth.login('ADM','Admin1234'))
+            other.show()
+            for window in (self.win,other):
+                window._database_watcher.timer.stop()
+                window._database_watcher._files.blockSignals(True)
+            other.generate_page.selected_plan_id = self.plan
+            other.generate_page.load_selected_grid()
+            other.academic_data_page.tabs.widget(1).widget().teacher_name_input.setText('Unsaved input')
+            page = self.page(4)
+            page.directory.select_id(str(self.room))
+            page.edit_selected_room()
+            page.room_name_input.setText('Live 808')
+            self.save(page.save_room)
+            self.assertIn('Live 808',other.generate_page.grid.table.item(0,0).toolTip())
+            self.assertEqual(other.routines_page.rooms[self.room].room_name,'Live 808')
+            self.assertEqual(other.academic_data_page.tabs.widget(1).widget().teacher_name_input.text(),
+                             'Unsaved input')
+        finally:
+            other.close()
+            other.deleteLater()
+            self.settle()
+
     def test_local_save_acknowledges_revision_without_a_second_refresh(self):
         spy = QSignalSpy(self.win._database_watcher.changed)
         page = self.page(4)

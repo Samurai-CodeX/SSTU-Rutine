@@ -75,6 +75,15 @@ role boundaries and refresh deferred until a native drag ends.
 It also verifies external SQLite commits without UI signals, revision migration
 reruns, unchanged records/backups, local-save coalescing, file replacement with
 the same revision number, and external changes after logout.
+Routine edits, moves and publication also refresh other pages without polling;
+two open windows receive saves while retaining unsaved form inputs.
+
+`test_live_sync.py` disables fallback polling to verify commit notifications,
+GUI-thread delivery from workers, external processes, WAL writes before checkpoint,
+department-scope changes, notification coalescing and watcher cleanup. Rollbacks,
+uncommitted writes, read-only commits and changes to other databases do not refresh
+views. Native file-event tests require the operating system to permit filesystem
+watching; a restricted macOS sandbox may block those notifications.
 
 `test_shelf_drag_drop.py` also covers the manual teacher/batch-only policy:
 pending insertion into occupied cells, fully scheduled shelf swaps, complete

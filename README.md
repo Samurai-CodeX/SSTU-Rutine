@@ -120,9 +120,15 @@ filters, dashboard counts, the open routine grid/shelf and saved-routine views.
 The existing pages are reused, preserving unsaved inputs and valid browsing
 state. Refresh waits for an active native drag to finish; a deleted form choice
 must be selected again rather than silently replaced with another record.
-Academic commits also increment a SQLite revision. A read-only watcher checks it
-once per second, so changes from another connection/app instance refresh open
-views too. It detects database-file replacement, respects roles, and stops on
-close. `sync_database.py --database PATH` previews tracking installation on a
+Academic commits also increment a SQLite revision. Committed app transactions
+now notify open windows through queued events, including worker-thread saves.
+A native file watcher detects external database commits, WAL writes and file
+replacement; a 250 ms read-only check provides a fallback if file notifications
+are unavailable. Repeated notifications are combined, unsaved inputs are retained,
+and refresh still waits for a native drag to finish. Watchers respect roles and
+stop on close. This synchronizes instances sharing the same local database;
+cross-device sync still requires a shared backend and client integration. See
+[live-sync status](docs/live-sync.md).
+`sync_database.py --database PATH` previews tracking installation on a
 temporary copy; `--apply` creates a timestamped backup and verifies that every
 existing record remains unchanged before committing tracking metadata.

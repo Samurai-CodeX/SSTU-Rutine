@@ -85,7 +85,8 @@ class AcademicDataWatcher(QObject):
             try:
                 row = self._connection.execute('SELECT revision FROM app_data_revision WHERE id=1').fetchone()
                 if row is not None:
-                    return identity, 'academic', row[0]
+                    version = self._connection.execute('PRAGMA data_version').fetchone()[0]
+                    return identity, 'academic', row[0], version
             except sqlite3.OperationalError:
                 pass  # Backups from an older version still get read-only detection.
             return identity, 'legacy', self._connection.execute('PRAGMA data_version').fetchone()[0]
