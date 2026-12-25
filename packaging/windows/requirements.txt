@@ -1,0 +1,8 @@
+# Match the existing application's Python 3.14 environment.
+PySide6==6.11.2
+SQLAlchemy==2.0.54
+ortools==9.15.6755
+reportlab==5.0.1
+Pillow==12.3.0
+PyInstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
