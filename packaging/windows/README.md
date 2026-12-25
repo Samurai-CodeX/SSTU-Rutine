@@ -34,7 +34,10 @@ tokens and development preferences in the final portable folder.
 
 Pushing `feature/windows-release` runs `.github/workflows/windows-build.yml`:
 
-1. Build on `windows-2022` with Python 3.14 x64 and run selected isolated regressions.
+1. Run the unchanged authentication/backup suite on Linux because its token-mode
+   assertion requires POSIX `0600` mode bits, which Windows does not expose.
+   Build on `windows-2022` with Python 3.14 x64 and run the isolated scheduling,
+   GUI and navigation regressions natively on Windows. Both jobs gate the release.
 2. Check the EXE's x64 architecture, GUI subsystem, embedded icon/version and Qt plugins.
 3. Extract the final ZIP to a new path containing spaces. Run the frozen dependency
    probes and real MainWindow with Qt's native `windows` platform plugin, temporary
